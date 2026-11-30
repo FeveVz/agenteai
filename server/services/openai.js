@@ -171,9 +171,9 @@ const HERRAMIENTAS = [
       parameters: {
         type: 'object',
         properties: {
-          numero_telefono: { type: 'string', description: 'Número de teléfono del cliente.' },
+
         },
-        required: ['numero_telefono'],
+        required: [],
       },
     },
   },
@@ -185,7 +185,6 @@ const HERRAMIENTAS = [
       parameters: {
         type: 'object',
         properties: {
-          numero_telefono: { type: 'string' },
           nombre_cliente: { type: 'string', description: 'Nombre completo real del cliente.' },
           fecha_visita: { type: 'string', description: 'Formato ISO: "2026-08-14T10:30:00"' },
           proyecto_interes: { type: 'string', description: 'Nombre exacto del proyecto que va a visitar. Debe ser uno de los proyectos reales del catálogo.' },
@@ -193,7 +192,7 @@ const HERRAMIENTAS = [
           punto_recojo: { type: 'string', description: 'Desde dónde hay que recogerlo, si pidió movilidad. Textual, como lo dijo él: "Tinguiña", "la plaza de armas". Déjalo vacío si no pidió movilidad.' },
           notas: { type: 'string', description: 'Cualquier otra cosa que convenga que sepa la asesora. NO repitas acá las personas ni el punto de recojo.' },
         },
-        required: ['numero_telefono', 'nombre_cliente', 'fecha_visita', 'proyecto_interes'],
+        required: ['nombre_cliente', 'fecha_visita', 'proyecto_interes'],
       },
     },
   },
@@ -792,7 +791,9 @@ async function ejecutarHerramienta(nombre, argumentos, contexto = {}) {
     }
 
     case 'ver_visitas_cliente': {
-      const { numero_telefono } = argumentos;
+      // Del contexto, no de lo que escriba el modelo: es el numero por el que
+      // entro el mensaje y no hay forma de que sea otro.
+      const numero_telefono = contexto.numeroTelefono;
       const { data: visitas } = await supabase
         .from('visitas')
         .select('*')
@@ -818,7 +819,8 @@ async function ejecutarHerramienta(nombre, argumentos, contexto = {}) {
     }
 
     case 'agendar_visita': {
-      const { numero_telefono, nombre_cliente, fecha_visita, proyecto_interes, notas, personas, punto_recojo } = argumentos;
+      const { nombre_cliente, fecha_visita, proyecto_interes, notas, personas, punto_recojo } = argumentos;
+      const numero_telefono = contexto.numeroTelefono;
 
       // La fecha se insertaba tal como la escribia el modelo. La columna es
       // texto, asi que la base acepta cualquier cadena, y formatearFechaCompleta
@@ -1014,7 +1016,23 @@ function lineaSiExiste(etiqueta, valor) {
   return valor && String(valor).trim() ? `\n- ${etiqueta}: ${String(valor).trim()}` : '';
 }
 
-function construirSystemPrompt(numeroTelefono, config, nombresProyectos) {
+/**
+ * El prompt del sistema, IDENTICO para todos los compradores.
+ *
+ * Que sea identico no es prolijidad: OpenAI cachea el prefijo comun de las
+ * peticiones y cobra menos por los tokens que ya vio. Antes el numero de
+ * WhatsApp del comprador estaba escrito a 1.153 tokens del inicio, asi que el
+ * prefijo se partia justo ahi y de ~2.800 tokens solo se podia reutilizar el
+ * 40%. Sacarlo lo vuelve cacheable entero, lo cual ademas baja la latencia:
+ * un prefijo cacheado se procesa mas rapido, y acá se pelea contra los 9
+ * segundos de Twilio.
+ *
+ * El numero no hacia falta: las herramientas que lo necesitan lo reciben del
+ * servidor por `contexto.numeroTelefono`, que es la fuente que no se puede
+ * equivocar. Cuando lo ponia el modelo, nada impedia que agendara una visita
+ * sobre el telefono de otra persona.
+ */
+function construirSystemPrompt(config, nombresProyectos) {
   // Sin nombre cargado NO se cae a una marca concreta. El esquema deja este
   // campo en NULL a proposito, y un fallback a 'Ceinys' haria que el agente de
   // otra clienta se presente con el nombre de otra empresa ante sus propios
@@ -1184,8 +1202,7 @@ Horario de visitas: ${horarioTexto}. No ofrezcas días ni horas fuera de eso.
 Información de ${empresaODefecto}:
 - Empresa: ${empresaODefecto}${config.slogan ? ` — ${config.slogan}` : ''}${contacto}
 - Qué ofrecemos: ${serviciosTexto}${config.sobre_agencia ? `\n- Sobre nosotros: ${config.sobre_agencia}` : ''}${casosTexto}${faqTexto}${notaSinContacto}
-
-El número de WhatsApp del cliente es: ${numeroTelefono}${formatoTexto}
+${formatoTexto}
 
 Reglas importantes:
 - MENSAJES CORTOS: máximo 120 palabras, y el PRIMERO de la conversación no pasa de 60. Casi todos los que escriben llegan de un anuncio con un texto ya armado ("Quiero más información de X"): eso no es una pregunta detallada, es alguien que recién asoma. Respondérle con la ficha entera lo espanta. Si te piden todos los proyectos, menciona los 3-4 más relevantes y ofrece ampliar.
@@ -1263,7 +1280,7 @@ async function procesarMensajeConIA(numeroTelefono, mensajeUsuario, configEmpres
   // de no repetir la invitacion perdia contra el objetivo declarado de
   // llevar a una visita, y el agente invitaba en los tres turnos seguidos.
   const instruccionConversacion = instruccionSegunHistorial(historial, mensajeUsuario);
-  const systemPrompt = construirSystemPrompt(numeroTelefono, config, nombresProyectos)
+  const systemPrompt = construirSystemPrompt(config, nombresProyectos)
     + memoria + correcciones + instruccionConversacion;
 
   // Efectos que no viajan en el texto: las herramientas lo van llenando y el

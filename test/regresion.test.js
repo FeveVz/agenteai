@@ -261,13 +261,13 @@ const CONFIG_BASE = {
 };
 
 test('el agente usa el nombre cargado en la configuración', () => {
-  const prompt = construirSystemPrompt('+51900000000', { ...CONFIG_BASE, nombre_agente: 'Camila' }, []);
+  const prompt = construirSystemPrompt({ ...CONFIG_BASE, nombre_agente: 'Camila' }, []);
   assert.match(prompt, /Eres Camila, la asesora virtual de Pamela Barrios/);
 });
 
 test('sin nombre cargado no se cuela el de otra clienta', () => {
   for (const vacio of [null, undefined, '', '   ']) {
-    const prompt = construirSystemPrompt('+51900000000', { ...CONFIG_BASE, nombre_agente: vacio }, []);
+    const prompt = construirSystemPrompt({ ...CONFIG_BASE, nombre_agente: vacio }, []);
     assert.doesNotMatch(prompt, /Valeria/i, `con nombre_agente = ${JSON.stringify(vacio)}`);
     assert.match(prompt, /Eres la asesora virtual de Pamela Barrios/);
     // Sin nombre no puede quedar una coma huérfana: "Eres , la asesora...".
@@ -276,7 +276,7 @@ test('sin nombre cargado no se cuela el de otra clienta', () => {
 });
 
 test('el rubro tampoco cae al de otra clienta', () => {
-  const prompt = construirSystemPrompt('+51900000000', { ...CONFIG_BASE, tipo_negocio: '' }, []);
+  const prompt = construirSystemPrompt({ ...CONFIG_BASE, tipo_negocio: '' }, []);
   assert.doesNotMatch(prompt, /constructora e inmobiliaria peruana/i);
   assert.doesNotMatch(prompt, /,\s*\.\s/, 'no debe quedar puntuación suelta al faltar el rubro');
 });
@@ -348,14 +348,14 @@ test('ninguna marca de otra clienta sobrevive en el cliente', () => {
 // ═══════════════════════════════════════════════════════════════════
 
 test('el formato base viaja siempre, aunque no haya nada configurado', () => {
-  const prompt = construirSystemPrompt('+51900000000', CONFIG_BASE, []);
+  const prompt = construirSystemPrompt(CONFIG_BASE, []);
   assert.match(prompt, /FORMATO DEL MENSAJE/);
   assert.match(prompt, /\*negrita\*/);
   assert.match(prompt, /una l[íi]nea en blanco/i);
 });
 
 test('el formato prohíbe el markdown que WhatsApp no entiende', () => {
-  const prompt = construirSystemPrompt('+51900000000', CONFIG_BASE, []);
+  const prompt = construirSystemPrompt(CONFIG_BASE, []);
   // WhatsApp muestra `## titulo` y `[texto](url)` tal cual: quedan peor que
   // el párrafo corrido que el formato viene a arreglar.
   assert.match(prompt, /Nada de Markdown/);
@@ -364,7 +364,7 @@ test('el formato prohíbe el markdown que WhatsApp no entiende', () => {
 });
 
 test('el estilo de la clienta se suma al base y manda sobre él', () => {
-  const prompt = construirSystemPrompt('+51900000000',
+  const prompt = construirSystemPrompt(
     { ...CONFIG_BASE, estilo_respuesta: 'Sin emojis de dinero.' }, []);
   assert.match(prompt, /FORMATO DEL MENSAJE/, 'el base no puede desaparecer');
   assert.match(prompt, /AJUSTES DE ESTILO DE PAMELA BARRIOS/);
@@ -375,7 +375,7 @@ test('el estilo de la clienta se suma al base y manda sobre él', () => {
 
 test('un estilo en blanco no deja un encabezado huérfano', () => {
   for (const vacio of [null, undefined, '', '   ']) {
-    const prompt = construirSystemPrompt('+51900000000', { ...CONFIG_BASE, estilo_respuesta: vacio }, []);
+    const prompt = construirSystemPrompt({ ...CONFIG_BASE, estilo_respuesta: vacio }, []);
     assert.doesNotMatch(prompt, /AJUSTES DE ESTILO/, `con estilo_respuesta = ${JSON.stringify(vacio)}`);
   }
 });
@@ -392,7 +392,7 @@ test('el panel puede guardar el estilo', () => {
 });
 
 test('el formato prohíbe el doble asterisco de Markdown', () => {
-  const prompt = construirSystemPrompt('+51900000000', CONFIG_BASE, []);
+  const prompt = construirSystemPrompt(CONFIG_BASE, []);
   // El modelo escribía "**Inicial**" por reflejo de Markdown y el comprador
   // veía los asteriscos crudos. Decirle que use *negrita* no alcanzaba:
   // hay que prohibirle la otra forma con todas las letras.
@@ -478,7 +478,7 @@ test('aguanta valores que no son texto', () => {
 });
 
 test('el prompt le prohíbe soltar la ficha completa de entrada', () => {
-  const prompt = construirSystemPrompt('+51900000000', CONFIG_BASE, []);
+  const prompt = construirSystemPrompt(CONFIG_BASE, []);
   // En conversaciones reales el agente recitaba los siete campos en el
   // primer mensaje y la mitad de los chats morían ahí mismo.
   assert.match(prompt, /NO SUELTES LA FICHA COMPLETA/);
@@ -487,7 +487,7 @@ test('el prompt le prohíbe soltar la ficha completa de entrada', () => {
 });
 
 test('el prompt le prohíbe repetir la misma pregunta', () => {
-  const prompt = construirSystemPrompt('+51900000000', CONFIG_BASE, []);
+  const prompt = construirSystemPrompt(CONFIG_BASE, []);
   // El cierre "¿te gustaría agendar una visita?" apareció seis veces casi
   // idéntico en las conversaciones reales. Es el tic que lo delata.
   assert.match(prompt, /NUNCA REPITAS UNA PREGUNTA QUE YA HICISTE/);
@@ -495,7 +495,7 @@ test('el prompt le prohíbe repetir la misma pregunta', () => {
 });
 
 test('el prompt le exige contestar lo que le preguntaron y no inventar', () => {
-  const prompt = construirSystemPrompt('+51900000000', CONFIG_BASE, []);
+  const prompt = construirSystemPrompt(CONFIG_BASE, []);
   // Un comprador preguntó en qué etapa estaban los lotes; el agente
   // respondió con el estado de entrega y después se inventó "primera etapa".
   assert.match(prompt, /PRIMERO CONTESTA LO QUE TE PREGUNTARON/);
@@ -548,7 +548,7 @@ test('las correcciones que viajan en el prompt están acotadas', () => {
 });
 
 test('el prompt trae un ejemplo, no solo reglas', () => {
-  const prompt = construirSystemPrompt('+51900000000', CONFIG_BASE, []);
+  const prompt = construirSystemPrompt(CONFIG_BASE, []);
   // Dos rondas de reglas en prosa no alcanzaron. Un modelo imita un ejemplo
   // mucho mejor de lo que obedece una instrucción abstracta.
   assert.match(prompt, /MAL —/);
@@ -557,7 +557,7 @@ test('el prompt trae un ejemplo, no solo reglas', () => {
 });
 
 test('el formato ya no enumera los campos a completar', () => {
-  const prompt = construirSystemPrompt('+51900000000', CONFIG_BASE, []);
+  const prompt = construirSystemPrompt(CONFIG_BASE, []);
   // La enumeración "📍 ubicación, 📐 área, 💰 precio, 🏗️ etapa…" era una
   // plantilla: el modelo la rellenaba entera en cada respuesta.
   const formato = prompt.slice(prompt.indexOf('FORMATO DEL MENSAJE'));
@@ -888,7 +888,7 @@ test('el prompt ya no lleva ninguna cifra que el modelo pueda copiar', () => {
   // 55 respuestas a 46 compradores distintos dijeron "solo 9 lotes", la última
   // 16 días después de que Pamela borrara ese número del catálogo. El dato
   // salía del ejemplo que estaba escrito a mano en el prompt.
-  const prompt = construirSystemPrompt('+51900000000', {
+  const prompt = construirSystemPrompt({
     nombre_agencia: 'Pamela Barrios', nombre_agente: 'Camila',
   }, ['Urbanización Torres de Parcona']);
 
