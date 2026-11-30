@@ -131,3 +131,13 @@ export const obtenerCompradores = () => pedir('/aprendizaje/compradores');
  * llegaron a agendar: hasta ahora ese número no existía en ninguna pantalla.
  */
 export const obtenerEmbudo = () => pedir('/embudo');
+
+// ── Avisos ────────────────────────────────────────────────────────────────────
+// Lo que el agente le avisa a la dueña: visitas agendadas, clientes que piden
+// hablar con ella, y el resumen de cada mañana. Con el resultado de cada canal,
+// porque durante meses las alertas salieron y ninguna llegó.
+
+export const obtenerAvisos = () => pedir('/avisos');
+export const guardarPreferenciasAvisos = (datos) => pedirJSON('/avisos/preferencias', 'PUT', datos);
+export const probarAvisos = () => pedirJSON('/avisos/probar', 'POST', {});
+export const marcarAvisoAtendido = (id, atendido = true) => pedirJSON(`/avisos/${id}/atendido`, 'POST', { atendido });

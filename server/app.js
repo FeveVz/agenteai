@@ -11,6 +11,8 @@ const desarrolladorasRouter = require('./routes/desarrolladoras');
 const { router: archivosRouter } = require('./routes/archivos');
 const aprendizajeRouter = require('./routes/aprendizaje');
 const embudoRouter = require('./routes/embudo');
+const avisosRouter = require('./routes/avisos');
+const cronRouter = require('./routes/cron');
 const authRouter = require('./routes/auth');
 const { router: agendaRouter } = require('./routes/agenda');
 const { requiereAuth, proteccionActiva } = require('./middleware/auth');
@@ -41,6 +43,10 @@ app.use('/api/auth', authRouter);
 // Se protege con un token firmado, no con el login del panel.
 app.use('/api/agenda', agendaRouter);
 
+// Lo que corre solo cada mañana. Pública porque la llama Vercel, y hecha para
+// que llamarla de más no mande nada dos veces.
+app.use('/api/cron', cronRouter);
+
 // Diagnóstico. No expone datos: solo si las piezas están conectadas.
 app.get('/api/health', async (_req, res) => {
   const salud = {
@@ -55,7 +61,10 @@ app.get('/api/health', async (_req, res) => {
       panel_protegido: proteccionActiva(),
       // Sin APP_URL el agente no puede mandar el enlace del calendario.
       app_url: Boolean(String(process.env.APP_URL || '').trim()),
-      alertas_email: Boolean(process.env.RESEND_API_KEY),
+      // Solo dice que la clave existe. NO dice que los correos lleguen: durante
+      // meses este campo estuvo en true mientras Resend rechazaba el 100% de
+      // las alertas. El estado real de cada canal está en /api/avisos.
+      clave_de_correo: Boolean(process.env.RESEND_API_KEY),
     },
     base_de_datos: { conectada: false, tablas: {} },
   };
@@ -136,6 +145,7 @@ app.use('/api/desarrolladoras', requiereAuth, desarrolladorasRouter);
 app.use('/api/archivos', requiereAuth, archivosRouter);
 app.use('/api/aprendizaje', requiereAuth, aprendizajeRouter);
 app.use('/api/embudo', requiereAuth, embudoRouter);
+app.use('/api/avisos', requiereAuth, avisosRouter);
 
 const distPath = path.join(__dirname, '..', 'client', 'dist');
 app.use(express.static(distPath));

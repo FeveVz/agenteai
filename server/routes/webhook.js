@@ -11,6 +11,7 @@ const {
   validarFirmaTwilio,
   descargarMedioTwilio,
 } = require('../services/twilio');
+const { esLaDuena, respuestaParaLaDuena, TIPO_DUENA } = require('../services/avisos');
 
 const router = express.Router();
 
@@ -594,6 +595,30 @@ router.post('/whatsapp', async (req, res) => {
     const [medio, catalogo, configResultado] = await Promise.all([tareaMedio, tareaCatalogo, tareaConfig]);
     const configEmpresa = configResultado?.data || {};
     telefonoEmpresa = configEmpresa?.telefono || null;
+
+    // La dueña escribiéndole a su propio agente. No es una compradora: a ella
+    // se le contesta con el resumen del día, no con la ficha de un lote.
+    //
+    // Su mensaje además hace algo que ningún código puede hacer por ella:
+    // abre la ventana de 24 horas de WhatsApp, que es lo que permite que los
+    // avisos de visitas y de clientes le lleguen en el momento. El mensaje se
+    // marca aparte para que no cuente como lead en el embudo ni entre al
+    // análisis de conversaciones.
+    if (esLaDuena(numeroTelefono, configEmpresa)) {
+      clearTimeout(timer);
+      if (idMensaje !== null) {
+        const { error } = await supabase
+          .from('mensajes_whatsapp').update({ tipo_mensaje: TIPO_DUENA }).eq('id', idMensaje);
+        if (error) console.error('[Webhook] No se pudo marcar el mensaje de la dueña:', error.message);
+      }
+      const resumen = await respuestaParaLaDuena(supabase).catch((err) => {
+        console.error('[Webhook] No se pudo armar el resumen para la dueña:', err.message);
+        return 'Recibido. No pude armar el resumen ahora, pero los avisos te van a llegar por acá.';
+      });
+      console.log(`[Webhook] Mensaje de la dueña (${numeroTelefono}): se responde con el resumen.`);
+      responderATwilio(generarRespuestaTwiML(resumen));
+      return;
+    }
 
     // Texto definitivo del turno: la transcripción, la caption de la foto o las
     // distancias ya calculadas. Es el patrón del proyecto: el dato resuelto en

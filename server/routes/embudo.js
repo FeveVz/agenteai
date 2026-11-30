@@ -21,6 +21,7 @@
 
 const express = require('express');
 const { obtenerSupabase } = require('../db');
+const { TIPOS_INTERNOS } = require('../services/avisos');
 
 const router = express.Router();
 
@@ -163,7 +164,7 @@ router.get('/', async (req, res) => {
     const supabase = obtenerSupabase();
 
     const [mensajes, visitas, proyectos, configFila] = await Promise.all([
-      traerTodo(supabase, 'mensajes_whatsapp', 'numero_telefono, remitente, contenido_mensaje, recibido_en', 'recibido_en'),
+      traerTodo(supabase, 'mensajes_whatsapp', 'numero_telefono, remitente, contenido_mensaje, tipo_mensaje, recibido_en', 'recibido_en'),
       traerTodo(supabase, 'visitas', 'numero_telefono, estado, fecha_visita, creado_en', 'creado_en'),
       supabase.from('proyectos').select('nombre').eq('activo', true).order('orden'),
       supabase.from('configuracion_agencia').select('nombre_agente').limit(1).single(),
@@ -174,6 +175,8 @@ router.get('/', async (req, res) => {
 
     const porNumero = new Map();
     for (const m of mensajes) {
+      // Los avisos a la dueña y lo que ella le escribe al agente no son leads.
+      if (TIPOS_INTERNOS.includes(m.tipo_mensaje)) continue;
       if (!porNumero.has(m.numero_telefono)) porNumero.set(m.numero_telefono, []);
       porNumero.get(m.numero_telefono).push(m);
     }

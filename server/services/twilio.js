@@ -195,6 +195,36 @@ async function enviarMensajeWhatsApp(numeroDestino, mensaje, imagenes = []) {
   return resultado;
 }
 
+/**
+ * Manda una plantilla aprobada por Meta.
+ *
+ * Es la única forma de escribirle a alguien que no le escribió al número en
+ * las últimas 24 horas: fuera de esa ventana WhatsApp descarta el texto libre
+ * (error 63016) y Twilio igual contesta que lo aceptó, así que el fallo no se
+ * ve en la llamada. Hace falta para avisarle a la dueña cuando no abrió el
+ * chat ese día.
+ *
+ * @param variables  Las del cuerpo de la plantilla, en orden: {1: '...', 2: '...'}
+ */
+async function enviarPlantillaWhatsApp(numeroDestino, contentSid, variables = {}) {
+  const client = obtenerClienteTwilio();
+  const from = process.env.TWILIO_WHATSAPP_FROM;
+  if (!client || !from) return { ok: false, codigoError: 'sin_credenciales' };
+
+  try {
+    await client.messages.create({
+      from,
+      to: `whatsapp:${numeroDestino}`,
+      contentSid,
+      contentVariables: JSON.stringify(variables),
+    });
+    return { ok: true, codigoError: null };
+  } catch (err) {
+    console.error(`[Twilio] No se pudo enviar la plantilla (code ${err.code || 'sin_code'}):`, err.message);
+    return { ok: false, codigoError: err.code || 'error_envio' };
+  }
+}
+
 // Tope duro de descarga de medios. Una nota de voz de WhatsApp de un minuto en
 // ogg/opus pesa alrededor de 1 MB, así que 10 MB cubre cualquier audio o foto
 // real y evita que un medio enorme se coma la memoria de la función y los 9 s
@@ -295,6 +325,7 @@ module.exports = {
   generarRespuestaTwiML,
   TWIML_VACIO,
   enviarMensajeWhatsApp,
+  enviarPlantillaWhatsApp,
   generarRespuestaError,
   textoRespuestaError,
   validarFirmaTwilio,

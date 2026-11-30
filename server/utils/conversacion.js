@@ -204,6 +204,82 @@ function clienteCierra(texto, { yaSeDespidioElAgente = false } = {}) {
   return acuseDeRecibo && !yaSeDespidioElAgente;
 }
 
+// ── Cuándo hace falta una persona ───────────────────────────────────
+//
+// Diez compradores pidieron hablar con alguien y la dueña se enteró de dos.
+// Las frases de abajo son las que escribieron de verdad: "Quería comunicarme
+// con Pamela", "Me puedes brindar el WhatsApp de ella", "Te puedo llamar?",
+// "Me puedes llamar sin usar el WhatsApp", "Asesor", "lo importante es que
+// ella me escriba".
+
+const A_QUIEN = '(ella|la asesora|una asesora|un asesor|asesor|una persona|alguien|la senorita|la srta|la encargada|el encargado|usted|ustedes)';
+
+/** ¿Está pidiendo hablar con una persona, que lo llamen, o el número de alguien? */
+function pideUnaPersona(texto, nombres = []) {
+  const t = sinTildes(texto);
+  if (!t) return false;
+
+  if (/^asesor(a)?[.!?]*$/.test(t)) return true;
+
+  if (/\b(llamame|llamenme|me (puedes?|pueden|podrias?|podrian) llamar|te puedo llamar|los puedo llamar|una llamada|pasame (su|el|tu) numero)\b/.test(t)) return true;
+  if (/\bque (ella |el |alguien |un asesor |la asesora )?me (llame|llamen|escriba|escriban|contacte|contacten)\b/.test(t)) return true;
+
+  const destinos = [A_QUIEN]
+    .concat(nombres.map(n => sinTildes(n)).filter(n => n.length >= 3))
+    .join('|');
+
+  const hablar = new RegExp(`\\b(hablar|comunicar(me|nos)?|contactar(me)?|conversar)\\b[^.?!]{0,25}\\b(${destinos})\\b`);
+  const numero = new RegExp(`\\b(numero|whatsapp|celular|telefono)\\b[^.?!]{0,20}\\b(${destinos})\\b`);
+  return hablar.test(t) || numero.test(t);
+}
+
+/**
+ * ¿Dice que ya llegó a la visita?
+ *
+ * Devuelve 'seguro' si nombra el lugar ("ya estoy aquí en las torres") y
+ * 'quizas' si solo dice que llegó ("ya llegué", "ya estoy aquí"): eso último
+ * cuenta únicamente si esa persona tiene una visita hoy, y eso lo sabe quien
+ * llama, que tiene la base a mano.
+ */
+function estaEnElLugar(texto) {
+  const t = sinTildes(texto);
+  if (!t) return null;
+
+  // "Estoy cerca" o "ya voy" todavía no es haber llegado.
+  const llego = /\b(ya )?(estoy|estamos|llegue|llegamos)\b/;
+  if (!llego.test(t)) return null;
+
+  // El lugar tiene que venir pegado al verbo. Con palabras sueltas en el medio,
+  // "estoy interesado en el proyecto" disparaba una alerta urgente de que
+  // había alguien esperando en el terreno.
+  const enElLugar = /\b(estoy|estamos)\s+(ya\s+)?((aqui|aca)\s+)?(afuera|en (las torres|el terreno|el proyecto|el condominio|la urbanizacion|la puerta|el lugar|el sitio|la entrada|el lote))\b/;
+  const llegoAlLugar = /\b(llegue|llegamos)\s+(ya\s+)?(al|a la|a las|a|en el|en la|en las)\s+(torres|terreno|proyecto|condominio|urbanizacion|puerta|lugar|sitio|entrada|lote)\b/;
+  if (enElLugar.test(t) || llegoAlLugar.test(t)) return 'seguro';
+  if (/\bya (llegue|llegamos)\b|\bya (estoy|estamos) (aqui|aca)\b/.test(t)) return 'quizas';
+  return null;
+}
+
+/**
+ * ¿Busca algo que el catálogo no tiene?
+ *
+ * El agente despachaba estos pedidos con un "solo vendo lotes", y la dueña
+ * los quería: a uno que buscaba alquilar un departamento le escribió ella
+ * misma al día siguiente pidiéndole nombre y presupuesto, porque también
+ * hace búsquedas.
+ */
+function buscaFueraDelCatalogo(texto) {
+  const t = sinTildes(texto);
+  return /\b(alquil\w*|arrend\w*|airbnb|en renta)\b/.test(t)
+      || /\b(busco|quiero|necesito|tienen|tienes|venden|vendes|hay)\b[^.?!]{0,25}\b(departamento|depa|minidepa|local comercial|oficina)s?\b/.test(t);
+}
+
+/** ¿Es alguien que ya compró y escribe por sus pagos? */
+function esPropietario(texto) {
+  const t = sinTildes(texto);
+  return /\bsoy (propietari[oa]|duen[oa])\b|\bya (compre|tengo) (un |mi )?lote\b|\bcobranza\b/.test(t)
+      || /\bmis? cuotas?\b[^.?!]{0,30}\b(pagar|pago|atras|venc)/.test(t);
+}
+
 /** Pistas sobre quién es la persona, sacadas de lo que ella misma escribió. */
 const PISTAS = [
   [/(famili|hijo|hija|ni[ñn]o|esposa|esposo|pareja)/i, 'está pensando en su familia'],
@@ -252,9 +328,10 @@ function perfilComprador(mensajesDelCliente) {
  *                       atrasados, y por eso "voy a conversar con mi familia"
  *                       no disparaba nada en el turno que importaba.
  */
-function instruccionSegunHistorial(historial, mensajeActual) {
+function instruccionSegunHistorial(historial, mensajeActual, opciones = {}) {
   const mensajes = Array.isArray(historial) ? historial : [];
   const avisos = [];
+  const nombres = Array.isArray(opciones.nombres) ? opciones.nombres.filter(Boolean) : [];
 
   const delAgente = mensajes.filter(m => m.remitente === 'asistente');
   const delCliente = mensajes.filter(m => m.remitente === 'usuario');
@@ -268,6 +345,31 @@ function instruccionSegunHistorial(historial, mensajeActual) {
   const dichoPorElCliente = textoActual
     ? delCliente.concat([{ contenido_mensaje: textoActual }])
     : delCliente;
+
+  // ── Hace falta una persona ──────────────────────────────────────
+  // Las tres frases de abajo arrancan con la misma marca a propósito: es lo
+  // que lee openai.js para volver OBLIGATORIA la herramienta del aviso. Con
+  // la herramienta disponible pero opcional, el modelo no avisó ni una vez.
+  if (textoActual && pideUnaPersona(textoActual, nombres)) {
+    avisos.push(
+      'AVISAR A LA ASESORA: esta persona pide hablar con alguien, que la llamen, o el número de la asesora. '
+      + 'Llama a avisar_a_la_asesora con el motivo. No le contestes que no puedes llamar, no la mandes a un '
+      + 'correo y no le sigas vendiendo: quiere una persona y la va a tener.',
+    );
+  } else if (textoActual && esPropietario(textoActual)) {
+    avisos.push(
+      'AVISAR A LA ASESORA: esta persona ya es propietaria y escribe por un tema de pagos o de su lote. No es '
+      + 'un comprador: no le ofrezcas proyectos ni visitas, y no le mandes las cuentas de pago por tu cuenta. '
+      + 'Llama a avisar_a_la_asesora con lo que necesita.',
+    );
+  } else if (textoActual && buscaFueraDelCatalogo(textoActual)) {
+    avisos.push(
+      'AVISAR A LA ASESORA: esta persona busca algo que no está en el catálogo (alquiler, departamento u otro '
+      + 'tipo de propiedad). NO la despidas con que solo vendes lotes: la asesora también atiende esos pedidos. '
+      + 'Llama a avisar_a_la_asesora con lo que busca, y pregúntale su nombre y qué presupuesto maneja para '
+      + 'pasárselos.',
+    );
+  }
 
   // ── El estado de la visita ──────────────────────────────────────
   const propuestas = delAgente.filter(m => proponeVisita(m.contenido_mensaje)).length;
@@ -422,6 +524,10 @@ function instruccionSegunHistorial(historial, mensajeActual) {
 }
 
 module.exports = {
+  pideUnaPersona,
+  estaEnElLugar,
+  buscaFueraDelCatalogo,
+  esPropietario,
   proponeVisita,
   aceptoVisita,
   mandoEnlace,

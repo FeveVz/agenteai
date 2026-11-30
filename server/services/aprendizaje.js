@@ -233,6 +233,7 @@ async function contarPendientes(supabase = obtenerSupabase(), desdeMensaje = nul
   const { count } = await supabase
     .from('mensajes_whatsapp')
     .select('id', { count: 'exact', head: true })
+    .not('tipo_mensaje', 'in', '(aviso,duena)')
     .gt('id', cursor);
 
   return { cursor, pendientes: Number(count) || 0 };
@@ -348,6 +349,9 @@ async function analizarConversaciones({
     const { data: mensajes, error } = await supabase
       .from('mensajes_whatsapp')
       .select('id, numero_telefono, contenido_mensaje, remitente')
+      // Ni los avisos a la dueña ni sus propios mensajes son conversaciones
+      // de venta: analizarlos le enseñaría al agente a hablarle a ella.
+      .not('tipo_mensaje', 'in', '(aviso,duena)')
       .gt('id', cursor)
       .order('id', { ascending: true })
       .limit(MAX_MENSAJES);

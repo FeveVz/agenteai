@@ -14,7 +14,7 @@ const {
   horariosOfrecibles,
   MARGEN_MINUTOS,
 } = require('../utils/fechas');
-const { enviarAlertaVisita } = require('../services/email');
+
 const { buscarPorNombre } = require('../utils/proyectos');
 
 const router = express.Router();
@@ -567,9 +567,16 @@ router.post('/:codigo/reservar', requiereCodigoAgenda, async (req, res) => {
 
     // Acá sí esperamos: la respuesta se devuelve enseguida y en serverless
     // una promesa suelta puede quedar cortada antes de completarse.
+    //
+    // El aviso sale por WhatsApp y por correo, y queda anotado con lo que
+    // pasó en cada canal. Antes era solo un correo, y Resend los rechazó
+    // todos: ninguna visita agendada desde esta página le llegó a la dueña.
     const { data: config } = await supabase
-      .from('configuracion_agencia').select('email_alertas, nombre_agencia').limit(1).single();
-    await enviarAlertaVisita({ ...visita, origen: 'link' }, config);
+      .from('configuracion_agencia').select('*').limit(1).single();
+    // Se requiere acá adentro para no cruzar los módulos al cargar: avisos.js
+    // no depende de esta ruta, pero openai.js sí, y ya importa de los dos.
+    const { avisarVisitaNueva } = require('../services/avisos');
+    await avisarVisitaNueva(visita, 'link', config || {}, { supabase });
 
     // Solo http/https: este enlace va directo a un href en la confirmación
     const mapa = elegido.mapa_url;

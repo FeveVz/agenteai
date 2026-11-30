@@ -104,24 +104,36 @@ function construirHtml({ nombre, telefono, proyecto, fechaLegible, notas, origen
 }
 
 /**
- * Avisa por correo que se agendó una visita.
+ * Por qué Resend rechazó el envío, en palabras que sirvan para arreglarlo.
  *
- * Nunca lanza: si el correo falla, la visita ya quedó guardada y no tiene
- * sentido romper el flujo del cliente por un aviso interno.
+ * El caso que importa es el del dominio de pruebas. Con el remitente
+ * onboarding@resend.dev, Resend SOLO entrega a la casilla dueña de la cuenta
+ * y contesta 403 a todo lo demás. Eso fue lo que pasó acá desde el primer día:
+ * la cuenta es de una persona y las alertas iban a otra, así que ni una sola
+ * alerta de visita llegó nunca. Nadie lo vio porque el motivo quedaba en un
+ * log que se borra a la hora, y el chequeo de salud decía "alertas_email:
+ * true" con solo encontrar la clave.
+ */
+function explicarRechazo(estado, detalle) {
+  const texto = String(detalle || '');
+  const pruebas = texto.match(/only send testing emails to your own email address \(([^)]+)\)/i);
+  if (estado === 403 && pruebas) return `solo_entrega_a:${pruebas[1]}`;
+  return `http_${estado}`;
+}
+
+/**
+ * Manda un correo por Resend y devuelve qué pasó. Nunca lanza.
  *
  * @returns {Promise<{enviado: boolean, motivo?: string}>}
  */
-async function enviarAlertaVisita(visita, config) {
+async function enviarCorreo({ asunto, html }, config) {
   const destinatarios = parsearDestinatarios(config && config.email_alertas);
 
   if (destinatarios.length === 0) return { enviado: false, motivo: 'sin_destinatarios' };
   if (!estaConfigurado()) {
-    console.warn('[Email] Hay destinatarios configurados pero falta RESEND_API_KEY: no se envió la alerta.');
+    console.warn('[Email] Hay destinatarios configurados pero falta RESEND_API_KEY: no se envió.');
     return { enviado: false, motivo: 'sin_api_key' };
   }
-
-  const fechaLegible = formatearFechaCompleta(visita.fecha_visita);
-  const asunto = `Nueva visita: ${visita.proyecto_interes} — ${fechaLegible}`;
 
   try {
     const respuesta = await fetch(API_RESEND, {
@@ -134,30 +146,77 @@ async function enviarAlertaVisita(visita, config) {
         from: construirRemitente(config && config.nombre_agencia),
         to: destinatarios,
         subject: asunto,
-        html: construirHtml({
-          nombre: visita.nombre_cliente,
-          telefono: visita.numero_telefono,
-          proyecto: visita.proyecto_interes,
-          fechaLegible,
-          notas: visita.notas,
-          origen: visita.origen,
-          empresa: config && config.nombre_agencia,
-        }),
+        html,
       }),
     });
 
     if (!respuesta.ok) {
       const detalle = await respuesta.text().catch(() => '');
       console.error(`[Email] Resend respondió ${respuesta.status}: ${detalle.slice(0, 200)}`);
-      return { enviado: false, motivo: `http_${respuesta.status}` };
+      return { enviado: false, motivo: explicarRechazo(respuesta.status, detalle) };
     }
 
-    console.log(`[Email] Alerta de visita enviada a ${destinatarios.join(', ')}`);
+    console.log(`[Email] Enviado a ${destinatarios.join(', ')}: ${asunto}`);
     return { enviado: true };
   } catch (error) {
-    console.error('[Email] No se pudo enviar la alerta:', error.message);
-    return { enviado: false, motivo: error.message };
+    console.error('[Email] No se pudo enviar:', error.message);
+    return { enviado: false, motivo: 'error_de_red' };
   }
 }
 
-module.exports = { enviarAlertaVisita, estaConfigurado, parsearDestinatarios, construirRemitente, separarRecojo, construirHtml };
+/** Un aviso cualquiera, con el mismo marco que la alerta de visita. */
+function construirHtmlAviso({ titulo, cuerpo, empresa }) {
+  const parrafos = String(cuerpo || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+    .map(l => `<p style="margin:0 0 10px;color:#1a1a1a;font-size:14px;line-height:1.5">${
+      escapar(l).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" style="color:#F5851F">$1</a>')
+    }</p>`).join('');
+
+  return `<!doctype html>
+<html><body style="margin:0;padding:24px;background:#f5f5f5;font-family:system-ui,-apple-system,'Segoe UI',sans-serif">
+  <div style="max-width:520px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden;border:1px solid #e5e5e5">
+    <div style="background:#000;padding:20px 24px">
+      <span style="color:#fff;font-size:18px;font-weight:700;letter-spacing:-0.5px">${escapar(empresa || 'Aviso')}</span>
+      <span style="display:inline-block;width:7px;height:7px;background:#F5851F;border-radius:2px;margin-left:6px;vertical-align:middle"></span>
+      <p style="color:#999;font-size:12px;margin:4px 0 0">${escapar(titulo)}</p>
+    </div>
+    <div style="padding:20px 24px">${parrafos}</div>
+  </div>
+</body></html>`;
+}
+
+/**
+ * Avisa por correo que se agendó una visita.
+ *
+ * Nunca lanza: si el correo falla, la visita ya quedó guardada y no tiene
+ * sentido romper el flujo del cliente por un aviso interno.
+ *
+ * @returns {Promise<{enviado: boolean, motivo?: string}>}
+ */
+async function enviarAlertaVisita(visita, config) {
+  const fechaLegible = formatearFechaCompleta(visita.fecha_visita);
+
+  return enviarCorreo({
+    asunto: `Nueva visita: ${visita.proyecto_interes} — ${fechaLegible}`,
+    html: construirHtml({
+      nombre: visita.nombre_cliente,
+      telefono: visita.numero_telefono,
+      proyecto: visita.proyecto_interes,
+      fechaLegible,
+      notas: visita.notas,
+      origen: visita.origen,
+      empresa: config && config.nombre_agencia,
+    }),
+  }, config);
+}
+
+module.exports = {
+  enviarAlertaVisita,
+  enviarCorreo,
+  explicarRechazo,
+  construirHtmlAviso,
+  estaConfigurado,
+  parsearDestinatarios,
+  construirRemitente,
+  separarRecojo,
+  construirHtml,
+};

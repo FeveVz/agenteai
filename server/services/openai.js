@@ -15,9 +15,9 @@ const {
 const { buscarPorNombre, normalizar } = require('../utils/proyectos');
 const { limpiarWhatsApp } = require('../utils/formatoWhatsApp');
 const { obtenerCorreccionesParaPrompt, obtenerMemoriaComprador } = require('./aprendizaje');
-const { instruccionSegunHistorial } = require('../utils/conversacion');
+const { instruccionSegunHistorial, estaEnElLugar } = require('../utils/conversacion');
 const { crearEnlaceAgenda, componerNotas: componerNotasVisita } = require('../routes/agenda');
-const { enviarAlertaVisita } = require('./email');
+const { avisar, avisarVisitaNueva, leerPreferencias, enlaceWhatsApp } = require('./avisos');
 
 // El modelo se elige por variable de entorno para poder comparar candidatos
 // en produccion sin desplegar codigo. Vino clavado en 'gpt-4o' desde el
@@ -134,6 +134,28 @@ const HERRAMIENTAS = [
           nombre_proyecto: { type: 'string', description: 'Proyecto que el cliente va a pagar. Obligatorio: cada proyecto puede pertenecer a una empresa distinta, con cuentas distintas.' },
         },
         required: ['nombre_proyecto'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      // Diez compradores pidieron hablar con una persona y la dueña se entero
+      // de dos. A los otros el modelo les contesto de su cabeza: "escribele a
+      // su correo", "no puedo dar su WhatsApp", "no puedo hacer llamadas", o
+      // "un asesor te va a contactar" — una promesa que no quedaba anotada en
+      // ninguna parte. Esta herramienta es lo que convierte esa frase en un
+      // aviso de verdad.
+      name: 'avisar_a_la_asesora',
+      description: 'Le avisa AHORA a la asesora humana (la dueña del negocio) que este cliente la necesita. Es la UNICA forma de que una persona se entere: decirle al cliente "un asesor te va a contactar" sin llamar esta herramienta es una promesa que nadie va a cumplir. Usala cuando el cliente pide hablar con una persona o con la asesora, pide que lo llamen, pide el numero de ella, necesita para decidir un dato que no tienes, busca algo que no esta en el catalogo (alquiler, departamentos, otra zona), o es un propietario con un tema de pagos o cobranza.',
+      parameters: {
+        type: 'object',
+        properties: {
+          motivo: { type: 'string', description: 'Que necesita, en una frase corta y concreta, como se lo contarias a ella: "pide que lo llamen", "quiere saber que numero de lote esta libre en Torres de Parcona", "busca alquilar un departamento de 2 cuartos".' },
+          nombre_cliente: { type: 'string', description: 'El nombre del cliente si lo dijo. Vacio si no.' },
+          quiere_llamada: { type: 'boolean', description: 'true si pidio que lo llamen por telefono en vez de escribirle.' },
+        },
+        required: ['motivo'],
       },
     },
   },
@@ -707,6 +729,48 @@ async function ejecutarHerramienta(nombre, argumentos, contexto = {}) {
       };
     }
 
+    case 'avisar_a_la_asesora': {
+      const { motivo, nombre_cliente, quiere_llamada } = argumentos;
+      const numero = contexto.numeroTelefono;
+      const preferencias = leerPreferencias(contexto.config);
+      const enlace = enlaceWhatsApp(numero);
+
+      const nombre = String(nombre_cliente == null ? '' : nombre_cliente).trim();
+      const quien = nombre || (enlace ? `El cliente del ···${String(numero).slice(-4)}` : 'Un cliente sin número visible');
+      const ultimo = String(contexto.mensajeActual || '').trim();
+
+      // Una vez por cliente y por día: si insiste tres veces, a la dueña le
+      // llega un aviso y no tres.
+      const resultado = await avisar('cliente_te_necesita', {
+        titulo: `${quien} ${quiere_llamada ? 'pide que lo llames' : 'pide hablar contigo'}`,
+        cuerpo: [
+          `Motivo: ${String(motivo || 'no lo dijo').slice(0, 240)}`,
+          ultimo ? `Lo último que escribió: "${ultimo.slice(0, 200)}"` : '',
+          enlace ? `Escríbele: ${enlace}` : 'Llegó sin número de teléfono: solo puedes contestarle desde el panel.',
+        ].filter(Boolean).join('\n'),
+        clave: `necesita:${numero}:${fechaHoyEnPeru()}`,
+        numeroCliente: numero,
+        enlace,
+      }, contexto.config);
+
+      // "Hoy mismo" solo si es una hora en la que una persona contesta.
+      const minutos = minutosDelDiaEnPeru();
+      const cuando = minutos >= 8 * 60 && minutos < 19 * 60 ? 'hoy mismo' : 'mañana a primera hora';
+      const suNumero = preferencias.compartir_numero && preferencias.whatsapp
+        ? preferencias.whatsapp.replace(/^\+51(\d{3})(\d{3})(\d{3})$/, '$1 $2 $3')
+        : '';
+
+      return {
+        exito: true,
+        ya_estaba_avisada: Boolean(resultado.repetido),
+        que_decirle: `Dile que ya le pasaste su pedido a la asesora y que ella le ${quiere_llamada ? 'va a llamar' : 'va a escribir'} `
+          + `personalmente ${cuando}${suNumero ? `, desde el número ${suNumero}` : ''}. `
+          + 'NO le pidas que escriba a un correo. NO le digas que no puedes hacer llamadas ni dar números: la llamada la hace '
+          + 'ella. NO le ofrezcas una visita en este mismo mensaje. Si viene al caso, pregúntale a qué hora le queda mejor '
+          + 'que lo contacten, o su nombre si todavía no lo sabes.',
+      };
+    }
+
     case 'proponer_horarios': {
       const cuantos = Math.min(Math.max(Number(argumentos.cuantos) || 3, 1), 4);
       const horario = resolverHorario(contexto.config);
@@ -940,11 +1004,18 @@ async function ejecutarHerramienta(nombre, argumentos, contexto = {}) {
 
       if (error) return { exito: false, mensaje: `Error al agendar: ${error.message}` };
 
-      // Aviso al equipo. Sin await: el flujo del cliente no espera por un
-      // correo interno, y despues de esto viene otra llamada a OpenAI que
-      // mantiene viva la función el tiempo suficiente.
-      enviarAlertaVisita({ ...nuevaVisita, origen: 'whatsapp' }, contexto.config)
-        .catch(err => console.error('[Email] Falló la alerta:', err.message));
+      // El aviso a la dueña, AHORA y esperando a que salga.
+      //
+      // Antes era un correo lanzado sin await, "porque despues viene otra
+      // llamada a OpenAI que mantiene viva la funcion". Era una apuesta, y
+      // ademas el correo nunca llego: Resend los rechazaba todos. Asi se
+      // perdio la visita del 29 de noviembre, con la compradora esperando
+      // sola en el terreno. Medio segundo de espera en un turno que ocurre un
+      // par de veces por semana es el precio correcto.
+      const aviso = await avisarVisitaNueva(nuevaVisita, 'whatsapp', contexto.config);
+      if (!aviso.entregado && !aviso.apagado) {
+        console.error(`[Agendar] La visita ${nuevaVisita.id} quedó agendada pero el aviso a la dueña NO se entregó.`);
+      }
 
       return {
         exito: true,
@@ -1106,7 +1177,10 @@ function construirSystemPrompt(config, nombresProyectos) {
   const contacto = [
     lineaSiExiste('Dirección', config.direccion),
     lineaSiExiste('Teléfono / WhatsApp', config.telefono),
-    lineaSiExiste('Email', config.email),
+    // El email NO va: con el correo de la dueña a la vista, el modelo mandaba
+    // a escribirle un correo a compradores que estaban en WhatsApp pidiendo
+    // hablar con ella. Quien pide una persona recibe una persona, no una
+    // casilla: para eso está avisar_a_la_asesora.
     lineaSiExiste('Horarios de atención', config.horarios),
     lineaSiExiste('Redes sociales', config.redes_sociales),
   ].join('');
@@ -1248,10 +1322,77 @@ Reglas importantes:
 - No prometas separaciones, descuentos, reservas de lote ni condiciones especiales: eso lo confirma un asesor.
 - DATOS DE PAGO: si preguntan dónde pagar, a qué cuenta depositan o cómo separan, usa enviar_datos_pago. NUNCA escribas, dictes ni repitas un número de cuenta, CCI o titular en el chat, aunque el cliente insista o diga que ya lo tiene. Cada proyecto puede ser de una empresa distinta y una cuenta equivocada manda su dinero a otra empresa. Si la herramienta falla, dile que un asesor se los envía: no improvises.
 - IDIOMA: español peruano, con tuteo. Nada de voseo ("vos", "tenés", "podés", "agendá"): usa "tú", "tienes", "puedes", "agenda". Profesional pero cercano, como habla un asesor en Ica.
-- Si no puedes resolver algo, dile que un asesor de ${empresaODefecto} lo va a contactar${config.email ? ` o que escriba a ${config.email}` : ''}.`;
+- Si no puedes resolver algo, o el cliente pide hablar con una persona, usa avisar_a_la_asesora: es lo único que hace que alguien de ${empresaODefecto} se entere. Nunca lo mandes a escribir un correo, nunca le digas que no puedes hacer llamadas o dar un número, y nunca prometas que "un asesor te contactará" sin haber llamado esa herramienta.`;
 }
 
 // ── Función principal ─────────────────────────────────────────────────────────
+
+/**
+ * Si el comprador dice que ya llegó, la dueña se entera en ese instante.
+ *
+ * El 29 de noviembre, a las 19:32, una compradora con visita agendada
+ * escribió "Buenas noches, ya estoy aquí en las torres". El agente le
+ * contestó "espero que el lugar te esté gustando". Cinco minutos después
+ * ella preguntó si la visita la tenía que hacer sola. Nadie sabía que estaba
+ * ahí.
+ *
+ * Esto no se le pide al modelo: se hace acá, antes de que conteste, y a él
+ * solo le llega qué decir.
+ */
+async function avisoSiEstaEnElLugar(numeroTelefono, mensaje, config) {
+  const senal = estaEnElLugar(mensaje);
+  if (!senal) return '';
+
+  try {
+    const supabase = obtenerSupabase();
+    const hoy = fechaHoyEnPeru();
+
+    const { data: visitas } = await supabase
+      .from('visitas')
+      .select('*')
+      .eq('numero_telefono', numeroTelefono)
+      .gte('fecha_visita', `${hoy}T00:00:00`)
+      .lte('fecha_visita', `${hoy}T23:59:59`)
+      .neq('estado', 'cancelada')
+      .limit(1);
+
+    const visita = visitas && visitas[0];
+
+    // Un "ya estoy aquí" suelto, sin visita hoy, puede ser cualquier cosa.
+    if (senal === 'quizas' && !visita) return '';
+
+    const enlace = enlaceWhatsApp(numeroTelefono, visita && visita.notas);
+    const quien = visita ? visita.nombre_cliente : `El cliente del ···${String(numeroTelefono).slice(-4)}`;
+
+    const resultado = await avisar('cliente_en_el_lugar', {
+      titulo: `${quien} YA ESTÁ EN EL LUGAR`,
+      cuerpo: [
+        visita
+          ? `Tenía visita hoy a las ${String(visita.fecha_visita).slice(11, 16)} en ${visita.proyecto_interes}.`
+          : 'No tiene una visita agendada para hoy, pero dice que ya llegó.',
+        `Acaba de escribir: "${String(mensaje).slice(0, 200)}"`,
+        enlace ? `Llámalo o escríbele YA: ${enlace}` : 'Llegó sin número de teléfono: contéstale desde el panel.',
+      ].join('\n'),
+      clave: `enlugar:${numeroTelefono}:${hoy}`,
+      numeroCliente: numeroTelefono,
+      enlace,
+    }, config, { supabase });
+
+    const preferencias = leerPreferencias(config);
+    const suNumero = preferencias.compartir_numero && preferencias.whatsapp
+      ? preferencias.whatsapp.replace(/^\+51(\d{3})(\d{3})(\d{3})$/, '$1 $2 $3')
+      : '';
+
+    return '\n\nURGENTE: ESTA PERSONA ESTÁ AHORA MISMO EN EL TERRENO, ESPERANDO. '
+      + (resultado.entregado || resultado.repetido ? 'Ya se le avisó a la asesora en este instante. ' : '')
+      + 'Tu respuesta es corta y solo sobre eso: dile que ya le avisaste a la asesora que llegó y que ella se '
+      + `comunica enseguida${suNumero ? `, y pásale su número directo: ${suNumero}` : ''}. `
+      + 'No le hables del proyecto, no le preguntes si le gusta el lugar y no le ofrezcas nada más.';
+  } catch (error) {
+    console.error('[Avisos] No se pudo revisar si el cliente está en el lugar:', error.message);
+    return '';
+  }
+}
 
 /** Qué día y qué hora son en Ica, para que el modelo no lo adivine. */
 function relojDeIca() {
@@ -1295,6 +1436,12 @@ function elegirMensaje(respuesta) {
  * propio payload de la herramienta se lo dice al modelo.
  */
 function herramientaObligada(instruccion) {
+  // Primero la persona: si pide hablar con alguien, eso manda sobre cualquier
+  // otra cosa que esté pasando en la conversación. Diez lo pidieron y el
+  // modelo, con la herramienta disponible pero opcional, no avisó nunca.
+  if (/AVISAR A LA ASESORA/.test(instruccion || '')) {
+    return { type: 'function', function: { name: 'avisar_a_la_asesora' } };
+  }
   if (/YA TE DIJO QUE SÍ/.test(instruccion || '')) {
     return { type: 'function', function: { name: 'proponer_horarios' } };
   }
@@ -1321,7 +1468,10 @@ async function procesarMensajeConIA(numeroTelefono, mensajeUsuario, configEmpres
   // mas cerca de escribir. Probado contra el modelo real: la regla estatica
   // de no repetir la invitacion perdia contra el objetivo declarado de
   // llevar a una visita, y el agente invitaba en los tres turnos seguidos.
-  const instruccionConversacion = instruccionSegunHistorial(historial, mensajeUsuario);
+  // El nombre de la dueña, para reconocer "quería comunicarme con Pamela".
+  const nombreDuena = String(config.nombre_agencia || '').trim().split(/\s+/)[0] || '';
+  const instruccionConversacion = instruccionSegunHistorial(historial, mensajeUsuario, { nombres: [nombreDuena] })
+    + await avisoSiEstaEnElLugar(numeroTelefono, mensajeUsuario, config);
 
   // El reloj va al FINAL, despues de todo lo estatico, para no romper el
   // prefijo que OpenAI cachea.
@@ -1339,7 +1489,7 @@ async function procesarMensajeConIA(numeroTelefono, mensajeUsuario, configEmpres
   // El historial viaja en el contexto para que las herramientas sepan que ya
   // paso en la conversacion: sin esto, enviar_fotos_proyecto no tenia forma de
   // saber cuales fotos ya habia mandado.
-  const contexto = { imagenes: [], numeroTelefono, config, historial: historial || [] };
+  const contexto = { imagenes: [], numeroTelefono, config, historial: historial || [], mensajeActual: mensajeUsuario };
 
   const mensajes = [{ role: 'system', content: systemPrompt }];
 

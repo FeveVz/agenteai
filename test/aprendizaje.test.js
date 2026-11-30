@@ -86,6 +86,9 @@ function crearSupabaseFalso({
     const cadena = {
       select(_cols, opciones) { if (opciones?.count) q.count = true; return cadena; },
       gt(col, valor) { q.gt = { col, valor }; return cadena; },
+      // El análisis se salta los avisos a la dueña y sus propios mensajes: en
+      // el doble no hay ninguno, así que el filtro no cambia nada.
+      not() { return cadena; },
       eq(col, valor) { q.eq = { col, valor }; return cadena; },
       order(col, o) { q.order = { col, ascending: o?.ascending !== false }; return cadena; },
       limit(n) { q.limite = n; return cadena; },
@@ -234,7 +237,7 @@ test('el análisis no se pierde si la migración todavía no se aplicó', async 
 test('un error que no sea de columna faltante no se traga', async () => {
   const supabase = crearSupabaseFalso({ totalMensajes: 10, cursorGuardado: 0 });
   supabase.from = () => ({
-    select: () => ({ gt: () => ({ order: () => ({ limit: () => Promise.resolve({ data: null, error: { message: 'se cayó la base' } }) }) }) }),
+    select: () => ({ not: () => ({ gt: () => ({ order: () => ({ limit: () => Promise.resolve({ data: null, error: { message: 'se cayó la base' } }) }) }) }) }),
   });
   const { obtenerCliente } = crearClienteFalso([RESULTADO_VACIO]);
 

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import TabMensajes from '../components/TabMensajes';
 import TabVisitas from '../components/TabVisitas';
 import TabProyectos from '../components/TabProyectos';
@@ -8,12 +8,13 @@ import TabConfiguracion from '../components/TabConfiguracion';
 import TabConstructoras from '../components/TabConstructoras';
 import TabAprendizaje from '../components/TabAprendizaje';
 import TabEmbudo from '../components/TabEmbudo';
+import TabAvisos from '../components/TabAvisos';
 import LoginGate from '../components/LoginGate';
-import { cerrarSesion } from '../lib/api';
+import { cerrarSesion, obtenerAvisos } from '../lib/api';
 import { MARCA } from '../config/marca';
 import {
   IconoMensajes, IconoVisitas, IconoProyectos, IconoConstructoras,
-  IconoConfiguracion, IconoInicio, IconoSalir, IconoAprendizaje, IconoEmbudo,
+  IconoConfiguracion, IconoInicio, IconoSalir, IconoAprendizaje, IconoEmbudo, IconoAvisos,
 } from '../components/ui/Iconos';
 
 /**
@@ -24,6 +25,7 @@ import {
  * que faltaba cuando esto eran cinco pestañas con una palabra cada una.
  */
 const ZONAS = [
+  { id: 'avisos', etiqueta: 'Avisos', Icono: IconoAvisos, resumen: 'Visitas agendadas y clientes que te necesitan, y si el aviso te llegó' },
   { id: 'embudo', etiqueta: 'Embudo', Icono: IconoEmbudo, resumen: 'Cuántos escribieron, cuántos agendaron y a quién le falta un empujón' },
   { id: 'mensajes', etiqueta: 'Mensajes', Icono: IconoMensajes, resumen: 'Lo que conversa el agente con cada interesado' },
   { id: 'visitas', etiqueta: 'Visitas', Icono: IconoVisitas, resumen: 'Las visitas agendadas, en lista y en calendario' },
@@ -42,7 +44,14 @@ export default function Dashboard() {
 }
 
 function Panel() {
-  const [zonaActiva, setZonaActiva] = useState('mensajes');
+  // Se abre en Avisos: es donde están las urgencias, y lo que no se ve al
+  // entrar no se atiende.
+  const [zonaActiva, setZonaActiva] = useState('avisos');
+
+  // Cuántos avisos piden atención, para el globo de la navegación. Comparte
+  // la consulta con la zona de Avisos, así que no pide dos veces.
+  const { data: dAvisos } = useQuery({ queryKey: ['avisos'], queryFn: obtenerAvisos, refetchInterval: 30000 });
+  const avisosPendientes = (dAvisos?.pendientes?.sin_entregar || 0) + (dAvisos?.pendientes?.sin_atender || 0);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -90,6 +99,12 @@ function Panel() {
                 >
                   <z.Icono className="w-[19px] h-[19px] shrink-0" />
                   <span className="text-[15px] font-medium">{z.etiqueta}</span>
+                  {z.id === 'avisos' && avisosPendientes > 0 && (
+                    <span className={`ml-auto min-w-[20px] h-[20px] px-1.5 rounded-full text-[12px] font-semibold
+                      flex items-center justify-center ${activa ? 'bg-white text-marca-orange' : 'bg-ios-rojo text-white'}`}>
+                      {avisosPendientes}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -141,6 +156,7 @@ function Panel() {
             {zonaActiva === 'visitas' && <TabVisitas />}
             {zonaActiva === 'proyectos' && <TabProyectos />}
             {zonaActiva === 'constructoras' && <TabConstructoras />}
+            {zonaActiva === 'avisos' && <TabAvisos />}
             {zonaActiva === 'embudo' && <TabEmbudo />}
             {zonaActiva === 'aprendizaje' && <TabAprendizaje />}
             {zonaActiva === 'configuracion' && <TabConfiguracion />}
@@ -164,7 +180,15 @@ function Panel() {
                 className={`flex-1 flex flex-col items-center gap-0.5 py-2 transition-colors
                   ${activa ? 'text-marca-orange' : 'text-ios-etiqueta-3'}`}
               >
-                <z.Icono className="w-[22px] h-[22px]" />
+                <span className="relative">
+                  <z.Icono className="w-[22px] h-[22px]" />
+                  {z.id === 'avisos' && avisosPendientes > 0 && (
+                    <span className="absolute -top-1 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-ios-rojo
+                                     text-white text-[10px] font-semibold flex items-center justify-center">
+                      {avisosPendientes}
+                    </span>
+                  )}
+                </span>
                 <span className="text-[10px] font-medium leading-none">{z.etiqueta}</span>
               </button>
             );

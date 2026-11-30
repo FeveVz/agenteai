@@ -84,6 +84,9 @@ router.get('/conversaciones', async (req, res) => {
     const { data: mensajes, error } = await supabase
       .from('mensajes_whatsapp')
       .select('numero_telefono, contenido_mensaje, remitente, recibido_en')
+      // Los avisos a la dueña y lo que ella le escribe al agente viven en esta
+      // tabla pero no son conversaciones con compradores.
+      .not('tipo_mensaje', 'in', '(aviso,duena)')
       .order('recibido_en', { ascending: false })
       .limit(VENTANA_CONVERSACIONES);
 
@@ -264,6 +267,7 @@ router.get('/', async (req, res) => {
     const { data: mensajes, error } = await supabase
       .from('mensajes_whatsapp')
       .select('id, numero_telefono, contenido_mensaje, remitente, tipo_mensaje, procesado, recibido_en')
+      .not('tipo_mensaje', 'in', '(aviso,duena)')
       .order('recibido_en', { ascending: false })
       .limit(50);
 
