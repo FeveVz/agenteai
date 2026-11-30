@@ -420,10 +420,8 @@ async function insertarMensaje(supabase, base, opcionales = {}) {
  * de recibir una respuesta a medias. Se prefiere así porque dos respuestas con
  * las mismas cifras en el mensaje del precio es lo que se lee como bot roto.
  */
-async function llegoOtroMensajeDespues(supabase, numeroTelefono, idMensaje) {
+async function hayMensajeMasNuevo(supabase, numeroTelefono, idMensaje) {
   if (idMensaje === null || idMensaje === undefined) return false;
-
-  await new Promise((r) => setTimeout(r, ESPERA_RAFAGA_MS));
 
   const { data, error } = await supabase
     .from('mensajes_whatsapp')
@@ -438,6 +436,13 @@ async function llegoOtroMensajeDespues(supabase, numeroTelefono, idMensaje) {
     return false;
   }
   return Boolean(data && data.length);
+}
+
+/** La misma comprobación, pero esperando primero la ventana de la ráfaga. */
+async function llegoOtroMensajeDespues(supabase, numeroTelefono, idMensaje) {
+  if (idMensaje === null || idMensaje === undefined) return false;
+  await new Promise((r) => setTimeout(r, ESPERA_RAFAGA_MS));
+  return hayMensajeMasNuevo(supabase, numeroTelefono, idMensaje);
 }
 
 // POST /api/webhook/whatsapp
@@ -660,6 +665,21 @@ router.post('/whatsapp', async (req, res) => {
     // procesarMensajeConIA devuelve { texto, imagenes }
     const textoRespuesta = respuestaIA.texto;
     const imagenes = respuestaIA.imagenes || [];
+
+    // Segunda comprobación, ahora sin esperar. La ventana de 1200 ms cubre la
+    // ráfaga de quien manda dos mensajes de corrido, pero no al que escribe el
+    // segundo mientras el agente ya está pensando: en la conversación del 30
+    // de noviembre llegaron "Son las 10:49 am" y "Como hago" con 3 segundos de
+    // diferencia, y el comprador recibió dos respuestas casi idénticas. Cuatro
+    // veces en la misma conversación. La llamada al modelo tarda entre 2 y 5
+    // segundos, así que mirar de nuevo acá cubre justo ese hueco y no cuesta
+    // latencia: ya está todo calculado.
+    if (await hayMensajeMasNuevo(supabase, numeroTelefono, idMensaje)) {
+      console.log(`[Webhook] Llegó otro mensaje de ${numeroTelefono} mientras se respondía al ${idMensaje}; contesta ese turno.`);
+      clearTimeout(timer);
+      responderATwilio(TWIML_VACIO);
+      return;
+    }
 
     if (!twilioRespondido) {
       // Respuesta rápida: por TwiML. Acá no sabemos si Twilio aceptó cada

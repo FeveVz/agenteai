@@ -298,7 +298,46 @@ function formatearTimestamp(timestamp) {
   return `${dia}/${mes}/${anio} ${hora}:${min}`;
 }
 
+
+// Anticipación mínima para ofrecer un turno de hoy. Pamela tiene que poder
+// salir a recibir al comprador.
+//
+// Vive acá, y no en cada ruta, porque haber tenido CUATRO márgenes distintos
+// para la misma pregunta le costó una visita a Pamela el 30 de noviembre:
+// consultar_disponibilidad no filtraba nada y le ofreció a un comprador las
+// 08:00 cuando en Ica eran las 10:48 —el comprador tuvo que corregirlo con un
+// "Son las 10:49 am"—, proponer_horarios usaba 120 minutos, la página pública
+// 60 y la reserva 0. El agente le prometió las 11:30, y al volver a consultar
+// con el margen de 120 esa hora ya no figuraba: le dijo "ya no está
+// disponible" a un horario que estaba perfectamente libre. El comprador
+// contestó "Asu" y terminó pidiendo que lo dejaran para mañana.
+const MARGEN_MINUTOS = 60;
+
+/**
+ * Los turnos de un día que todavía se pueden ofrecer: libres de visitas y con
+ * el aire mínimo contra el reloj de Ica.
+ *
+ * Al RESERVAR el margen va en 0 a propósito (ver validarRanura): si ofrecemos
+ * con una hora de aire, lo que ya ofrecimos tiene que poder confirmarse
+ * aunque el comprador tarde unos minutos en contestar. El error caro es el
+ * contrario —ofrecer y después negar—, no aceptar algo un poco justo.
+ */
+function horariosOfrecibles(fecha, visitas, horario, margenMinutos = MARGEN_MINUTOS) {
+  if (!esDiaDeAtencion(fecha, horario)) return [];
+
+  const libres = calcularHorariosLibres(visitas || [], horario);
+  if (fecha !== fechaHoyEnPeru()) return libres;
+
+  const minutosAhora = minutosDelDiaEnPeru();
+  return libres.filter(h => {
+    const [hh, mm] = h.split(':').map(Number);
+    return hh * 60 + mm > minutosAhora + margenMinutos;
+  });
+}
+
 module.exports = {
+  MARGEN_MINUTOS,
+  horariosOfrecibles,
   HORA_APERTURA,
   HORA_CIERRE,
   HORARIO_POR_DEFECTO,

@@ -7,6 +7,10 @@ const {
   esDiaDeAtencion,
   describirHorario,
   generarHorariosDelDia,
+  horariosOfrecibles,
+  fechaHoyEnPeru,
+  minutosDelDiaEnPeru,
+  MARGEN_MINUTOS,
 } = require('../utils/fechas');
 const { buscarPorNombre, normalizar } = require('../utils/proyectos');
 const { limpiarWhatsApp } = require('../utils/formatoWhatsApp');
@@ -27,6 +31,9 @@ const MODELO = (process.env.MODELO_OPENAI || 'gpt-4o').trim();
 // volver a pedirla: cada ronda es una llamada mas a la API y mas segundos
 // contra el limite de 9 que da Twilio.
 const MAX_RONDAS_HERRAMIENTAS = 5;
+
+// Lo minimo que puede faltar para una visita que se acaba de reservar.
+const MINUTOS_MINIMOS_PARA_RESERVAR = 20;
 
 const TOPE_DE_RESPUESTA = 500;
 const TEMPERATURA = 0.7;
@@ -265,6 +272,18 @@ function revisarFechaDeVisita(fechaVisita, horario) {
 
   if (cuando.getTime() < Date.now()) {
     return { fecha, mensaje: `${texto} ya paso. Ofrecele una fecha de aqui en adelante: llama a proponer_horarios.` };
+  }
+
+  // Un piso bajo a proposito: ofrecemos con una hora de aire, asi que todo lo
+  // que ya ofrecimos sigue entrando aunque el comprador tarde en contestar. El
+  // error caro es prometer y despues negar, no aceptar algo un poco justo.
+  if (cuando.getTime() < Date.now() + MINUTOS_MINIMOS_PARA_RESERVAR * 60 * 1000) {
+    return {
+      fecha,
+      mensaje: `Faltan menos de ${MINUTOS_MINIMOS_PARA_RESERVAR} minutos para ${hora} y no da tiempo de avisarle al asesor. `
+             + 'NO le digas que el horario esta ocupado, porque no lo esta: dile que para hoy necesitas un poco mas de '
+             + 'anticipacion y ofrecele el siguiente turno con proponer_horarios.',
+    };
   }
 
   if (!esDiaDeAtencion(fecha, horario)) {
@@ -709,16 +728,11 @@ async function ejecutarHerramienta(nombre, argumentos, contexto = {}) {
           .lte('fecha_visita', `${fecha}T23:59:59`)
           .neq('estado', 'cancelada');
 
-        let libres = calcularHorariosLibres(visitas || [], horario);
-
-        // Hoy no se ofrece lo que ya paso, y menos la hora en curso: que el
-        // cliente lea "hoy 9:00" a las 14:00 lo manda a otra inmobiliaria.
-        // Se deja un margen de dos horas para que alcance a llegar.
-        if (d === 0) {
-          const corte = new Date(hoyLima.getTime() + 2 * 60 * 60 * 1000)
-            .toISOString().substring(11, 16);
-          libres = libres.filter(h => h > corte);
-        }
+        // La misma regla que usa la pagina publica y que valida la reserva:
+        // antes esta herramienta descontaba dos horas y consultar_disponibilidad
+        // no descontaba nada, asi que una ofrecia las 08:00 a las 10:48 y la
+        // otra negaba las 11:30 que acababamos de prometer.
+        const libres = horariosOfrecibles(fecha, visitas || [], horario);
 
         for (const hora of libres) {
           if (propuestas.length >= cuantos) break;
@@ -740,6 +754,10 @@ async function ejecutarHerramienta(nombre, argumentos, contexto = {}) {
       return {
         exito: true,
         horarios: propuestas,
+        por_que_no_antes: `Los turnos de hoy se ofrecen con ${MARGEN_MINUTOS} minutos de anticipacion, `
+          + 'para que al asesor le de tiempo de llegar. Si el cliente pide una hora mas cercana, ese es el motivo: '
+          + 'NO le digas que esta ocupada ni que no esta disponible, porque es mentira. Dile que para hoy necesitas '
+          + 'un poco mas de aire y ofrecele el siguiente turno.',
         instruccion: 'Ofrecele DOS de estos horarios, con las palabras de `como_decirlo`, en una sola frase y sin lista. '
           + 'Ejemplo de la forma: "te puedo reservar <el primero> o <el segundo>, cual te queda mejor?". '
           + 'NO le preguntes si quiere agendar: eso ya se lo preguntaste y no funciono. Cuando elija uno, '
@@ -772,7 +790,12 @@ async function ejecutarHerramienta(nombre, argumentos, contexto = {}) {
         .neq('estado', 'cancelada')
         .order('fecha_visita', { ascending: true });
 
-      const libres = calcularHorariosLibres(visitas || [], horario);
+      // Antes era calcularHorariosLibres a secas: con la agenda vacia devolvia
+      // el dia entero, incluidas las horas que ya habian pasado. El 30 de
+      // noviembre le ofrecio a un comprador las 08:00, 08:30, 09:00, 09:30,
+      // 10:00 y 10:30 cuando en Ica eran las 10:48, y el comprador tuvo que
+      // contestarle "Son las 10:49 am".
+      const libres = horariosOfrecibles(fecha, visitas || [], horario);
       const ocupados = (visitas || []).map(v => ({
         hora: v.fecha_visita.substring(11, 16),
         proyecto: v.proyecto_interes,
@@ -781,6 +804,11 @@ async function ejecutarHerramienta(nombre, argumentos, contexto = {}) {
       return {
         fecha,
         horarios_libres: libres.slice(0, 6),
+        ...(fechaHoyEnPeru() === fecha ? {
+          por_que_no_antes: `Es hoy, asi que solo figuran los turnos que faltan mas de ${MARGEN_MINUTOS} minutos. `
+            + 'Los que no aparecen o ya pasaron o son demasiado pronto, NO estan ocupados: no le digas al cliente '
+            + 'que no estan disponibles.',
+        } : {}),
         horarios_libres_nota: libres.length > 6 ? `Mostrando 6 de ${libres.length} horarios disponibles. Puedes pedir más opciones.` : undefined,
         horarios_ocupados: ocupados,
         total_disponibles: libres.length,
@@ -1225,6 +1253,20 @@ Reglas importantes:
 
 // ── Función principal ─────────────────────────────────────────────────────────
 
+/** Qué día y qué hora son en Ica, para que el modelo no lo adivine. */
+function relojDeIca() {
+  const minutos = minutosDelDiaEnPeru();
+  const hora = `${String(Math.floor(minutos / 60)).padStart(2, '0')}:${String(minutos % 60).padStart(2, '0')}`;
+
+  return `
+
+EL RELOJ: hoy es ${fechaHoyEnPeru()} y en Ica son las ${hora}. `
+    + 'Cualquier hora de HOY anterior a esa ya pasó y no se puede ofrecer. '
+    + 'Las horas libres NO salen del horario de atención que está más arriba: salen de proponer_horarios '
+    + 'o de consultar_disponibilidad, y son las únicas que puedes nombrar. Si el cliente pide una franja que '
+    + 'ya pasó, dile con naturalidad qué hora es y ofrécele lo que sí queda.';
+}
+
 const NOMBRES_DE_HERRAMIENTAS = new Set(HERRAMIENTAS.map(h => h.function.name));
 
 /**
@@ -1280,8 +1322,17 @@ async function procesarMensajeConIA(numeroTelefono, mensajeUsuario, configEmpres
   // de no repetir la invitacion perdia contra el objetivo declarado de
   // llevar a una visita, y el agente invitaba en los tres turnos seguidos.
   const instruccionConversacion = instruccionSegunHistorial(historial, mensajeUsuario);
+
+  // El reloj va al FINAL, despues de todo lo estatico, para no romper el
+  // prefijo que OpenAI cachea.
+  //
+  // Sin esto el modelo no sabe que hora es y contesta desde el horario de
+  // atencion escrito en el prompt: el 30 de noviembre, a las 12:20 de Ica, a
+  // un comprador que dijo "estoy disponible hoy por la manana" le ofrecio las
+  // 09:00 "de hoy" sin llamar ninguna herramienta. Las horas libres las sabe
+  // la base, no el prompt.
   const systemPrompt = construirSystemPrompt(config, nombresProyectos)
-    + memoria + correcciones + instruccionConversacion;
+    + memoria + correcciones + instruccionConversacion + relojDeIca();
 
   // Efectos que no viajan en el texto: las herramientas lo van llenando y el
   // webhook lo usa para adjuntar media al mensaje de WhatsApp.

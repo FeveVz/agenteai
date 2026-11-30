@@ -241,3 +241,82 @@ test('no marca una corrección legítima', () => {
   assert.ok(!pareceInvertida('', ''));
   assert.ok(!pareceInvertida('igual', 'igual'));
 });
+
+// ═══════════════════════════════════════════════════════════════════
+//  Una sola regla para qué turno se puede ofrecer
+//
+//  El 30 de noviembre el agente le ofreció a un comprador las 08:00, 08:30,
+//  09:00, 09:30, 10:00 y 10:30 cuando en Ica eran las 10:48 — el comprador
+//  tuvo que contestarle "Son las 10:49 am". Después le prometió las 11:30 y
+//  treinta segundos más tarde le dijo que "ya no está disponible", cuando esa
+//  hora estaba perfectamente libre. La causa eran CUATRO márgenes distintos
+//  para la misma pregunta: consultar_disponibilidad no filtraba nada,
+//  proponer_horarios descontaba 120 minutos, la página pública 60 y la
+//  reserva 0.
+// ═══════════════════════════════════════════════════════════════════
+
+const {
+  horariosOfrecibles, MARGEN_MINUTOS, resolverHorario: resolver,
+  fechaHoyEnPeru, minutosDelDiaEnPeru, generarHorariosDelDia,
+} = require('../server/utils/fechas');
+const { revisarFechaDeVisita: revisar } = require('../server/services/openai');
+
+const HORARIO_LARGO = resolver({
+  hora_apertura: 8, hora_cierre: 20, minutos_por_slot: 30, dias_atencion: '0,1,2,3,4,5,6',
+});
+
+test('hoy no se ofrece una hora que ya pasó', () => {
+  const hoy = fechaHoyEnPeru();
+  const ahora = minutosDelDiaEnPeru();
+  for (const h of horariosOfrecibles(hoy, [], HORARIO_LARGO)) {
+    const [hh, mm] = h.split(':').map(Number);
+    assert.ok(hh * 60 + mm > ahora, `ofreció ${h} y ya pasó`);
+  }
+});
+
+test('hoy se respeta la anticipación mínima', () => {
+  const hoy = fechaHoyEnPeru();
+  const ahora = minutosDelDiaEnPeru();
+  for (const h of horariosOfrecibles(hoy, [], HORARIO_LARGO)) {
+    const [hh, mm] = h.split(':').map(Number);
+    assert.ok(hh * 60 + mm > ahora + MARGEN_MINUTOS, `ofreció ${h} sin el margen de ${MARGEN_MINUTOS} min`);
+  }
+});
+
+test('mañana se ofrece el día completo', () => {
+  const manana = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const libres = horariosOfrecibles(manana, [], HORARIO_LARGO);
+  assert.ok(libres.includes('08:00'), 'recortó la mañana de un día que no es hoy');
+});
+
+test('todo lo que se ofrece se puede reservar', () => {
+  // La regla que impide el "te agendo a las 11:30 / las 11:30 no están
+  // disponibles": reservar nunca puede ser más estricto que ofrecer.
+  const hoy = fechaHoyEnPeru();
+  for (const h of horariosOfrecibles(hoy, [], HORARIO_LARGO).slice(0, 4)) {
+    const problema = revisar(`${hoy}T${h}`, HORARIO_LARGO);
+    assert.strictEqual(problema, null, `ofreció ${h} pero al reservar lo rechaza: ${problema && problema.mensaje}`);
+  }
+});
+
+test('si el turno es inminente, el motivo no es que esté ocupado', () => {
+  // Los turnos que todavía no pasaron pero que no se ofrecen por el margen.
+  // Son los que el agente tiene que saber explicar: están libres, solo que
+  // demasiado pronto. Decir "ya no está disponible" ahí es mentirle al
+  // comprador, y es exactamente lo que pasó el 30 de noviembre.
+  const hoy = fechaHoyEnPeru();
+  const ahora = minutosDelDiaEnPeru();
+  const ofrecidos = new Set(horariosOfrecibles(hoy, [], HORARIO_LARGO));
+
+  const inminentes = generarHorariosDelDia(HORARIO_LARGO).filter((h) => {
+    const [hh, mm] = h.split(':').map(Number);
+    return hh * 60 + mm > ahora && !ofrecidos.has(h);
+  });
+
+  if (inminentes.length === 0) return;   // de noche no hay ninguno, nada que probar
+
+  const problema = revisar(`${hoy}T${inminentes[0]}`, HORARIO_LARGO);
+  if (problema) {
+    assert.match(problema.mensaje, /NO le digas que el horario esta ocupado/);
+  }
+});

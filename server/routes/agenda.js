@@ -11,6 +11,8 @@ const {
   validarRanura,
   fechaHoyEnPeru,
   minutosDelDiaEnPeru,
+  horariosOfrecibles,
+  MARGEN_MINUTOS,
 } = require('../utils/fechas');
 const { enviarAlertaVisita } = require('../services/email');
 const { buscarPorNombre } = require('../utils/proyectos');
@@ -331,28 +333,11 @@ function componerNotas({ personas, punto_recojo: puntoRecojo, notas }) {
   return partes.length ? partes.join(' · ') : null;
 }
 
-/** Los turnos de un día ya libres, descontando las horas pasadas si es hoy. */
-function libresDelDia(fecha, visitas, horario, margenMinutos) {
-  if (!esDiaDeAtencion(fecha, horario)) return [];
-
-  let libres = calcularHorariosLibres(visitas || [], horario);
-
-  // Si la fecha es hoy, no ofrecer horas que ya pasaron (hora de Perú: el
-  // servidor corre en UTC y usar su reloj tacharía cinco horas de turnos vivos).
-  if (fecha === fechaHoyEnPeru()) {
-    const minutosAhora = minutosDelDiaEnPeru();
-    libres = libres.filter(h => {
-      const [hh, mm] = h.split(':').map(Number);
-      return hh * 60 + mm > minutosAhora + margenMinutos;
-    });
-  }
-
-  return libres;
-}
-
-// Anticipación mínima para ofrecer un turno de hoy. Pamela tiene que poder
-// salir a recibir al comprador.
-const MARGEN_MINUTOS = 60;
+// La regla de qué turno se puede ofrecer vive en utils/fechas.js, una sola
+// vez: tener una copia acá y otras tres repartidas fue lo que dejó al agente
+// prometiendo las 11:30 y negándolas treinta segundos después.
+const libresDelDia = (fecha, visitas, horario, margenMinutos) =>
+  horariosOfrecibles(fecha, visitas, horario, margenMinutos);
 
 // ── GET /api/agenda/contexto ─────────────────────────────────────────────────
 // Datos para pintar la página. No devuelve el teléfono completo ni datos de
