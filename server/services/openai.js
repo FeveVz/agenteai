@@ -48,9 +48,16 @@ function parametrosDelModelo(modelo) {
   const nuevo = /^(gpt-5|o[0-9])/.test(modelo);
   const sinTemperatura = /^(gpt-5\.[5-9]|gpt-5\.1[0-9]|gpt-6|o[0-9])/.test(modelo);
 
+  // La familia gpt-5.6 rechaza las herramientas si el razonamiento esta
+  // activo: "Function tools with reasoning_effort are not supported". Con
+  // 'none' las acepta, y sin herramientas este agente no existe — son nueve y
+  // de ellas salen el catalogo, los horarios, las fotos y la agenda.
+  const razonaDeMas = /^gpt-5\.6/.test(modelo);
+
   return {
     ...(nuevo ? { max_completion_tokens: TOPE_DE_RESPUESTA } : { max_tokens: TOPE_DE_RESPUESTA }),
     ...(sinTemperatura ? {} : { temperature: TEMPERATURA }),
+    ...(razonaDeMas ? { reasoning_effort: 'none' } : {}),
   };
 }
 

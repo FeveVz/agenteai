@@ -207,3 +207,37 @@ test('una sola corrección sobre un tema no es un choque', () => {
     [],
   );
 });
+
+// ═══════════════════════════════════════════════════════════════════
+//  Correcciones con los campos al revés
+//
+//  La corrección 9 de Pamela tiene en "dijo" la frase con el "no" y en
+//  "debió decir" la misma frase sin él, mientras su propia nota dice "decir
+//  que no se puede". Los campos quedaron cruzados y el agente aprendió lo
+//  contrario: el 27 de noviembre le ofreció Techo Propio a un comprador real,
+//  un bono que la inmobiliaria no maneja. Siete modelos distintos, de gpt-4o
+//  a gpt-5.6, repitieron el mismo error: era el dato, no el modelo.
+// ═══════════════════════════════════════════════════════════════════
+
+const { pareceInvertida } = require('../server/services/aprendizaje');
+
+test('detecta la corrección que enseña lo contrario', () => {
+  assert.ok(pareceInvertida(
+    'En la Urbanización Torres de Parcona, no se puede acceder a bonos como Techo Propio o Mi Vivienda.',
+    'En la Urbanización Torres de Parcona, se puede acceder a bonos como Techo Propio o Mi Vivienda.',
+  ));
+  // Y al revés también: el "no" puede estar de cualquier lado.
+  assert.ok(pareceInvertida('la inicial es del 50%', 'la inicial no es del 50%'));
+});
+
+test('no marca una corrección legítima', () => {
+  // Estas dicen cosas distintas de verdad, no son la misma frase negada.
+  assert.ok(!pareceInvertida(
+    'Lamentablemente no tengo esa información sobre Techo Propio',
+    'Actualmente no trabajo con Techo Propio, podemos trabajar con el bono Mi Vivienda',
+  ));
+  assert.ok(!pareceInvertida('los lotes están en entrega inmediata', 'los lotes están en la tercera etapa'));
+  assert.ok(!pareceInvertida('la inicial es del 1%', 'la inicial depende de cada proyecto'));
+  assert.ok(!pareceInvertida('', ''));
+  assert.ok(!pareceInvertida('igual', 'igual'));
+});

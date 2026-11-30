@@ -537,6 +537,9 @@ async function estadoCorrecciones(supabase = obtenerSupabase()) {
     desalojadas: desalojadas.map(resumir),
     resueltas: resueltas.length,
     contradicciones: buscarContradicciones([...viajan, ...desalojadas]),
+    invertidas: [...viajan, ...desalojadas]
+      .filter(c => pareceInvertida(c.dijo, c.debio_decir))
+      .map(resumir),
   };
 }
 
@@ -569,6 +572,35 @@ const NIEGA = /\bno\s+(se\s+)?(trabaj|cont(amos|ar)|manej|aplic|ten(emos|go)|hay
  *
  * Nadie podía verlo: el panel las lista una debajo de otra, sin cruzarlas.
  */
+/**
+ * ¿Esta corrección le está enseñando al agente justo lo contrario?
+ *
+ * La corrección 9 de Pamela tiene en "dijo" la frase "en Torres de Parcona NO
+ * se puede acceder a bonos como Techo Propio", en "debió decir" la misma
+ * frase SIN el "no", y en la nota, de su puño: "decir que no se puede". O sea
+ * que los dos campos quedaron al revés, y el agente aprendió lo contrario de
+ * lo que ella quería: el 27 de noviembre le ofreció Techo Propio a un
+ * comprador real.
+ *
+ * El formulario invita al error: el botón "Corregir esta respuesta" rellena
+ * "dijo" con lo que contestó el agente, y es fácil escribir la versión buena
+ * en la casilla equivocada.
+ *
+ * La señal es inconfundible: los dos textos son el mismo salvo una negación.
+ */
+function pareceInvertida(dijo, debioDecir) {
+  const normalizar = (t) => String(t || '')
+    .toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const a = normalizar(dijo);
+  const b = normalizar(debioDecir);
+  if (!a || !b || a === b) return false;
+
+  const sinNegacion = (t) => t.replace(/\bno\s+/g, '').trim();
+  return sinNegacion(a) === sinNegacion(b);
+}
+
 /**
  * ¿La frase niega ESTE tema, o solo tiene un "no" en otra parte?
  *
@@ -727,6 +759,7 @@ module.exports = {
   seleccionarCorrecciones,
   estadoCorrecciones,
   buscarContradicciones,
+  pareceInvertida,
   obtenerMemoriaComprador,
   formatearMemoriaComprador,
   formatearConversaciones,

@@ -189,6 +189,7 @@ export default function TabAprendizaje() {
   const activas = correcciones.filter(c => c.activa);
   const desalojadas = cupo?.desalojadas || [];
   const contradicciones = cupo?.contradicciones || [];
+  const invertidas = cupo?.invertidas || [];
   const compradores = dCompradores?.compradores || [];
 
   // Las de conducta no se arreglan con un ejemplo de texto: el botón de
@@ -441,6 +442,41 @@ export default function TabAprendizaje() {
             + 'guardado en el proyecto o en las preguntas frecuentes: esa corrección libera su lugar.'
           }
         >
+          {/* Los dos campos al revés: en "debió decir" quedó la frase que el
+              agente ya había dicho bien, y el agente aprendió lo contrario de
+              lo que Pamela quería. Pasó con Techo Propio y terminó
+              ofreciéndole a un comprador un bono que la inmobiliaria no
+              maneja. El botón "Corregir esta respuesta" invita al error,
+              porque rellena "dijo" y deja la otra casilla vacía al lado. */}
+          {invertidas.length > 0 && (
+            <Fila className="bg-ios-rojo/[0.06]">
+              <p className="text-[14px] font-semibold text-ios-rojo leading-snug">
+                {invertidas.length === 1
+                  ? 'Una corrección parece estar al revés'
+                  : `${invertidas.length} correcciones parecen estar al revés`}
+              </p>
+              <p className="text-[13px] text-ios-etiqueta-2 mt-1 leading-snug">
+                Lo que escribiste en “debió decir” es la misma frase que en “dijo”, solo que
+                cambiando un “no”. Si los campos quedaron cruzados, le estás enseñando al agente
+                justo lo contrario de lo que quieres.
+              </p>
+              {invertidas.map((c) => (
+                <div key={c.id} className="mt-2.5">
+                  <p className="text-[13px] text-ios-etiqueta-2 leading-snug">
+                    <span className="text-ios-etiqueta-3">dijo:</span> “{c.dijo}”
+                  </p>
+                  <p className="text-[13px] text-ios-etiqueta-2 mt-1 leading-snug">
+                    <span className="text-ios-etiqueta-3">debió decir:</span> “{c.debio_decir}”
+                  </p>
+                </div>
+              ))}
+              <p className="text-[13px] text-ios-etiqueta-2 mt-2 leading-snug">
+                Si está cruzada, apágala con el interruptor de su fila y cárgala de nuevo con los
+                campos en su lugar.
+              </p>
+            </Fila>
+          )}
+
           {/* Dos correcciones diciendo lo contrario sobre el mismo tema es lo
               más caro que puede pasar acá, y nadie podía verlo: el panel las
               lista una debajo de otra sin cruzarlas. Pasó de verdad — una
