@@ -67,6 +67,8 @@ const TIPOS = {
   cliente_te_necesita: { etiqueta: 'Piden hablar contigo', urgente: true, apagable: true },
   // No se puede apagar: es una persona parada en el terreno.
   cliente_en_el_lugar: { etiqueta: 'Un cliente te está esperando', urgente: true, apagable: false },
+  // Tampoco: si el agente no contesta, la única que puede atender es ella.
+  agente_sin_respuesta: { etiqueta: 'El agente no pudo contestar', urgente: true, apagable: false },
   resumen_diario: { etiqueta: 'Resumen de la mañana y cierre de la tarde', urgente: false, apagable: true },
   prueba: { etiqueta: 'Aviso de prueba', urgente: false, apagable: false },
 };
@@ -123,6 +125,8 @@ function leerPreferencias(config) {
     whatsapp: normalizarNumero(guardado.whatsapp),
     // Si el agente le da ese número al cliente que pide hablar con ella.
     compartir_numero: guardado.compartir_numero !== false,
+    // Si el agente retoma solo las conversaciones que se quedaron en silencio.
+    seguimiento_automatico: guardado.seguimiento_automatico !== false,
     activos,
   };
 }
@@ -136,6 +140,7 @@ function serializarPreferencias(preferencias) {
   return JSON.stringify({
     whatsapp: normalizarNumero(p.whatsapp),
     compartir_numero: p.compartir_numero !== false,
+    seguimiento_automatico: p.seguimiento_automatico !== false,
     activos,
   });
 }
@@ -599,6 +604,16 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana') {
 
     partes.push(`*Ayer* ${escribieronTantos(escribieron)}.`);
 
+    // Lo que el agente hizo por su cuenta. Se carga acá adentro porque
+    // seguimiento.js ya depende de este archivo.
+    const seguimiento = await require('./seguimiento').estadisticas(supabase, 1).catch(() => null);
+    if (seguimiento && seguimiento.enviados > 0) {
+      const n = seguimiento.enviados;
+      const r = seguimiento.respondieron;
+      partes.push(`*Seguimiento:* el agente retomó ${n === 1 ? 'una conversación que se había' : `${n} conversaciones que se habían`} `
+        + `quedado en silencio. ${r === 0 ? 'Todavía no contestó nadie.' : (r === 1 ? 'Ya contestó una.' : `Ya contestaron ${r}.`)}`);
+    }
+
     const sinCerrar = todas.filter(v => String(v.fecha_visita).startsWith(ayer) && v.estado === 'confirmada');
     if (sinCerrar.length) {
       partes.push(`*Sin cerrar:* ${sinCerrar.map(v => v.nombre_cliente).join(', ')} tenía visita ayer y sigue como confirmada. `
@@ -624,6 +639,40 @@ async function avisarResumenDiario(config, opciones = {}) {
   const supabase = opciones.supabase || obtenerSupabase();
   const resumen = await armarResumen(supabase, 'manana');
   return avisar('resumen_diario', resumen, config, { supabase });
+}
+
+/**
+ * El agente no pudo contestarle a un cliente.
+ *
+ * Hasta el 2 de diciembre esta falla era muda: el comprador recibía una
+ * disculpa y nadie más se enteraba. Ese día la cuenta de OpenAI se quedó sin
+ * saldo, que no es una falla pasajera: mientras no se recargue, el agente no
+ * le contesta a NADIE. Por eso el aviso dice cuál de las dos cosas pasó.
+ *
+ * Sale una vez por cliente y por día: si escribe cinco veces, es un aviso.
+ */
+async function avisarFallaDelAgente(numeroCliente, error, config, opciones = {}) {
+  const detalle = `${error && error.code} ${error && error.type} ${error && error.message}`;
+  const sinSaldo = /insufficient_quota|credit_balance|no credits|exceeded your current quota/i.test(detalle);
+  const enlace = enlaceWhatsApp(numeroCliente);
+
+  const cuerpo = [
+    'Un cliente escribió y el agente no pudo contestarle. Solo recibió un mensaje de disculpa.',
+    sinSaldo
+      ? '*Motivo:* la cuenta de OpenAI se quedó sin saldo. Hasta que se recargue, el agente no le va a contestar a nadie.'
+      : '*Motivo:* falló el servicio de inteligencia artificial. Suele ser pasajero.',
+    enlace
+      ? `Escríbele tú: ${enlace}`
+      : 'Llegó sin número de teléfono: búscalo en la zona Mensajes del panel.',
+  ].join('\n\n');
+
+  return avisar('agente_sin_respuesta', {
+    titulo: sinSaldo ? 'El agente se quedó sin saldo' : 'El agente no pudo contestar',
+    cuerpo,
+    numeroCliente,
+    enlace,
+    clave: `falla:${numeroCliente}:${fechaHoyEnPeru()}`,
+  }, config, opciones);
 }
 
 /** El cierre de la tarde: cómo quedó el día y lo que viene mañana. */
@@ -754,6 +803,7 @@ module.exports = {
   avisoDeVisita,
   avisarResumenDiario,
   avisarCierreDiario,
+  avisarFallaDelAgente,
   armarResumen,
   respuestaParaLaDuena,
   listarAvisos,

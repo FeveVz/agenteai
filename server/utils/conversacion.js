@@ -67,7 +67,12 @@ const RELLENO = new Set([
 // Señales de que el mensaje está hablando de cerrar algo concreto: un día,
 // una hora, una fecha o el enlace. Si aparecen, la persona está avanzando,
 // no despidiéndose, y ningún detector de despedida debe dispararse.
-const HABLA_DE_CERRAR = /\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo|manana|hoy|pasado manana|enlace|link|calendario)\b|\b\d{1,2}\s*(y\s*media|:\d{2}|am|pm|de la (manana|tarde))\b|\b(el|para el)\s*\d{1,2}\b/;
+//
+// "el 17" es una fecha; "el 50% del valor" no. El contacto ···7708 escribió
+// "la inicial es con el 50% del valor, voy a consultarlo con mi esposo" y por
+// ese "el 50" pasó por alguien que estaba cerrando una fecha, no yéndose a
+// pensar. Lo que viene después del número decide.
+const HABLA_DE_CERRAR = /\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo|manana|hoy|pasado manana|enlace|link|calendario)\b|\b\d{1,2}\s*(y\s*media|:\d{2}|am|pm|de la (manana|tarde))\b|\b(el|para el)\s*\d{1,2}\b(?!\s*(%|por ciento|mil\b|soles|cuotas|meses|anos|m2|metros|lotes))/;
 
 // Frases con las que una persona se despide sin cerrar nada. Es el momento
 // más caro de la conversación y el agente lo estaba dejando pasar con un
@@ -78,7 +83,10 @@ const HABLA_DE_CERRAR = /\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo
 // el 17 o 18 de octubre", recibió el enlace, y contestó "Por ahora no puedo
 // ingresar a ningún enlace" — o sea que no podía abrir el enlace, no que se
 // estaba yendo. El agente lo trató como despedida.
-const SE_VA_A_PENSAR = /(lo (voy a |vamos a )?pens|conversar con mi (familia|esposa|esposo|pareja)|consultar con mi|lo veo y te (digo|aviso)|te (aviso|escribo|confirmo) (luego|despues|mas tarde)|mas adelante|por ahora (no (lo |me )?(voy|puedo decidir|me decido|quiero)|solo estoy viendo)|voy a ver)/i;
+// "consultarlo con mi esposo" y "conversarlo con mi familia" no entraban: la
+// regla buscaba el verbo pelado, y con el "lo" pegado —que es como se dice—
+// el contacto ···7708 pasó por alguien que seguía conversando.
+const SE_VA_A_PENSAR = /(lo (voy a |vamos a )?pens|conversar(lo|la)? con mi (familia|esposa|esposo|pareja)|consultar(lo|la)? con mi|lo veo y te (digo|aviso)|te (aviso|escribo|confirmo) (luego|despues|mas tarde)|mas adelante|por ahora (no (lo |me )?(voy|puedo decidir|me decido|quiero)|solo estoy viendo)|voy a ver)/i;
 
 /** ¿La persona está diciendo que se va a pensar sin cerrar nada? */
 function seVaAPensar(texto) {

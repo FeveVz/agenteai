@@ -87,6 +87,7 @@ const MARCA_POR_TIPO = {
   audio: { icono: '🎙️', titulo: 'El comprador mandó una nota de voz' },
   ubicacion: { icono: '📍', titulo: 'El comprador compartió su ubicación' },
   manual: { icono: '✍️', titulo: 'Lo escribiste tú, no el agente' },
+  seguimiento: { icono: '🔁', titulo: 'Seguimiento: el agente retomó la conversación por su cuenta' },
 };
 
 function ItemConversacion({ conv, activa, onClick, nombreAgente }) {

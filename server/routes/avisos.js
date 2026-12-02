@@ -82,8 +82,18 @@ router.put('/preferencias', async (req, res) => {
       return res.status(400).json({ error: 'Ese número de WhatsApp no parece válido. Escríbelo con sus 9 dígitos, por ejemplo 960 912 186.' });
     }
 
+    const supabase = obtenerSupabase();
+    const config = await leerConfig(supabase);
+
+    // Se parte de lo que ya hay guardado: esta pantalla no conoce todas las
+    // preferencias, y armar el JSON de cero borraba las que no manda.
     const actualizacion = {
-      webhook_url: serializarPreferencias({ whatsapp: numero, compartir_numero: compartirNumero, activos }),
+      webhook_url: serializarPreferencias({
+        ...leerPreferencias(config),
+        whatsapp: numero,
+        compartir_numero: compartirNumero,
+        activos,
+      }),
       actualizado_en: new Date().toISOString(),
     };
 
@@ -95,8 +105,6 @@ router.put('/preferencias', async (req, res) => {
       actualizacion.email_alertas = texto;
     }
 
-    const supabase = obtenerSupabase();
-    const config = await leerConfig(supabase);
     const { error } = await supabase.from('configuracion_agencia').update(actualizacion).eq('id', config.id);
     if (error) throw error;
 

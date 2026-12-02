@@ -11,7 +11,7 @@ const {
   validarFirmaTwilio,
   descargarMedioTwilio,
 } = require('../services/twilio');
-const { esLaDuena, respuestaParaLaDuena, TIPO_DUENA } = require('../services/avisos');
+const { esLaDuena, respuestaParaLaDuena, avisarFallaDelAgente, TIPO_DUENA } = require('../services/avisos');
 
 const router = express.Router();
 
@@ -682,6 +682,9 @@ router.post('/whatsapp', async (req, res) => {
       } else {
         responderATwilio(generarRespuestaError(telefonoEmpresa));
       }
+
+      // Y que la dueña se entere: un comprador acaba de quedarse sin respuesta.
+      await mantenerVivo(avisarFallaDelAgente(numeroTelefono, errorIA, configEmpresa, { supabase }));
       return;
     }
 

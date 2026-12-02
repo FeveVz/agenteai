@@ -309,8 +309,38 @@ test('la mañana y el cierre son dos avisos distintos del mismo día', async () 
   assert.match(fuente, /esCierre \? 'cierre' : 'resumen'/);
 
   const vercel = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'vercel.json'), 'utf8'));
-  const rutas = (vercel.crons || []).map(c => c.path).sort();
-  assert.deepStrictEqual(rutas, ['/api/cron/cierre', '/api/cron/diario']);
+  const rutas = [...new Set((vercel.crons || []).map(c => c.path))].sort();
+  assert.deepStrictEqual(rutas, ['/api/cron/cierre', '/api/cron/diario', '/api/cron/seguimiento']);
+});
+
+test('si el agente no puede contestar, la dueña se entera y sabe por qué', async () => {
+  // 2 de diciembre: la cuenta de OpenAI se quedó sin saldo. El comprador que
+  // escribe recibe una disculpa, y hasta ese día nadie más se enteraba.
+  const sinSaldo = Object.assign(new Error('429 You have no credits remaining.'), {
+    code: 'credit_balance_exhausted', type: 'insufficient_quota',
+  });
+
+  const base = baseFalsa();
+  await avisos.avisarFallaDelAgente('whatsapp:+51999888777', sinSaldo, CONFIG, { supabase: base });
+
+  assert.strictEqual(base.filas.length, 1);
+  assert.match(base.filas[0].contenido_mensaje, /sin saldo/);
+  assert.match(base.filas[0].contenido_mensaje, /wa\.me\/51999888777/);
+  assert.strictEqual(JSON.parse(base.filas[0].respuesta_ia).tipo, 'agente_sin_respuesta');
+
+  // Si el mismo cliente escribe cinco veces, es un aviso.
+  const otra = await avisos.avisarFallaDelAgente('whatsapp:+51999888777', sinSaldo, CONFIG, { supabase: base });
+  assert.strictEqual(otra.repetido, true);
+  assert.strictEqual(base.filas.length, 1);
+
+  // Una caída cualquiera no se anuncia como falta de saldo.
+  const otraBase = baseFalsa();
+  await avisos.avisarFallaDelAgente('whatsapp:+51911222333', new Error('timeout'), CONFIG, { supabase: otraBase });
+  assert.doesNotMatch(otraBase.filas[0].contenido_mensaje, /sin saldo/);
+  assert.match(otraBase.filas[0].contenido_mensaje, /pasajero/);
+
+  // Y no se puede apagar: si el agente no contesta, la única que puede es ella.
+  assert.strictEqual(avisos.TIPOS.agente_sin_respuesta.apagable, false);
 });
 
 test('las rutas del cron no mandan nada fuera de su hora', () => {

@@ -1,7 +1,7 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { obtenerEmbudo } from '../lib/api';
+import { obtenerEmbudo, obtenerSeguimiento, guardarSeguimiento } from '../lib/api';
 import { Grupo, Fila } from './ui/Grupo';
 
 /**
@@ -43,11 +43,14 @@ export default function TabEmbudo() {
         </div>
       </Grupo>
 
+      <SeguimientoAutomatico />
+
       <Grupo
         titulo={`Se enfriaron (${totales})`}
         descripcion={
-          'Conversaron y dejaron de responder. Nadie les vuelve a escribir solo: el mensaje ya está '
-          + 'redactado con lo que te dijeron, revísalo y mándalo. Los de arriba son los que más hablaron.'
+          'Llevan más de un día sin responder, y a esos WhatsApp ya no deja que el agente les escriba solo. '
+          + 'El mensaje ya está redactado con lo que te dijeron: revísalo y mándalo desde tu WhatsApp. '
+          + 'Los de arriba son los que más hablaron.'
         }
       >
         {frios.length === 0 && (
@@ -68,6 +71,116 @@ export default function TabEmbudo() {
       </Grupo>
     </div>
   );
+}
+
+/**
+ * El seguimiento que el agente hace solo.
+ *
+ * Es lo único que el agente manda sin que nadie le haya escrito primero. Por
+ * eso acá se ve todo: si está encendido, cuántos contestaron y el texto
+ * exacto de cada mensaje que salió.
+ */
+function SeguimientoAutomatico() {
+  const queryClient = useQueryClient();
+  const { data, isLoading } = useQuery({ queryKey: ['seguimiento'], queryFn: obtenerSeguimiento });
+  const [verTodos, setVerTodos] = useState(false);
+
+  const cambiar = useMutation({
+    mutationFn: guardarSeguimiento,
+    onSuccess: (r) => {
+      queryClient.setQueryData(['seguimiento'], (previo) => (previo ? { ...previo, activo: r.activo } : previo));
+      toast.success(r.activo ? 'Seguimiento automático encendido' : 'Seguimiento automático apagado');
+    },
+    onError: () => toast.error('No se pudo guardar el cambio'),
+  });
+
+  if (isLoading || !data) return null;
+
+  const ultimos = data.ultimos || [];
+  const visibles = verTodos ? ultimos : ultimos.slice(0, 3);
+  const horas = ((data.reglas && data.reglas.corridas) || []).join(', ');
+
+  return (
+    <Grupo
+      titulo="Seguimiento automático"
+      descripcion={
+        'Si alguien deja de responder, el agente le escribe una vez —un solo mensaje, pensado para esa '
+        + `conversación— antes de que pasen 24 horas. Revisa a las ${horas}. No le escribe a quien ya `
+        + 'tiene visita, a quien pidió hablar contigo ni a quien tú ya le contestaste.'
+      }
+    >
+      <Fila onClick={() => !cambiar.isPending && cambiar.mutate(!data.activo)} className="cursor-pointer">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-[15px] text-ios-etiqueta">Que el agente retome solo las conversaciones</p>
+            <p className="text-[12px] text-ios-etiqueta-3 mt-0.5 leading-snug">
+              {data.activo ? 'Encendido.' : 'Apagado: no le escribe a nadie por su cuenta.'}
+            </p>
+          </div>
+          <span
+            role="switch"
+            aria-checked={data.activo}
+            className={`relative shrink-0 w-[46px] h-[28px] rounded-full transition-colors duration-200
+              ${data.activo ? 'bg-ios-verde' : 'bg-black/[0.15]'}`}
+          >
+            <span
+              className={`absolute top-[2px] left-[2px] w-[24px] h-[24px] rounded-full bg-white shadow
+                transition-transform duration-200 ${data.activo ? 'translate-x-[18px]' : ''}`}
+            />
+          </span>
+        </div>
+      </Fila>
+
+      <div className="grid grid-cols-2 divide-x divide-ios-separador border-t border-ios-separador">
+        <Numero valor={data.enviados} etiqueta={`mensajes en ${data.dias} días`} />
+        <Numero valor={data.respondieron} etiqueta="volvieron a escribir" destacado />
+      </div>
+
+      {ultimos.length === 0 && (
+        <Fila>
+          <p className="text-[13px] text-ios-etiqueta-2 leading-snug">
+            Todavía no salió ninguno. Aquí vas a poder leer cada mensaje tal como lo recibió el cliente.
+          </p>
+        </Fila>
+      )}
+
+      {visibles.map(s => (
+        <Fila key={`${s.numero_telefono}-${s.enviado_en}`}>
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="text-[13px] text-ios-etiqueta-3 tabular-nums">
+              ···{String(s.numero_telefono).replace(/\D/g, '').slice(-4)} · {cuando(s.enviado_en)}
+            </span>
+            <span className={`text-[12px] font-medium shrink-0 ${s.respondio ? 'text-ios-verde' : 'text-ios-etiqueta-3'}`}>
+              {s.respondio ? 'Contestó' : 'Sin respuesta'}
+            </span>
+          </div>
+          <p className="text-[15px] text-ios-etiqueta mt-1 leading-snug">{s.mensaje}</p>
+        </Fila>
+      ))}
+
+      {ultimos.length > 3 && (
+        <Fila onClick={() => setVerTodos(v => !v)} className="cursor-pointer">
+          <p className="text-[15px] text-marca-orange">
+            {verTodos ? 'Ver menos' : `Ver los ${ultimos.length} últimos`}
+          </p>
+        </Fila>
+      )}
+
+      {data.plantilla && !data.plantilla.configurada && (
+        <Fila>
+          <p className="text-[12px] text-ios-etiqueta-3 leading-snug">
+            A quien escribió hace más de 24 horas, WhatsApp solo deja mandarle una plantilla aprobada por Meta.
+            Mientras no haya una, a esos les escribes tú desde la lista de abajo.
+          </p>
+        </Fila>
+      )}
+    </Grupo>
+  );
+}
+
+function cuando(iso) {
+  const fecha = new Date(iso);
+  return fecha.toLocaleString('es-PE', { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 function Numero({ valor, etiqueta, destacado }) {

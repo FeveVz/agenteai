@@ -206,7 +206,12 @@ router.get('/', async (req, res) => {
 
       if (conVisita.has(numero)) continue;
 
-      const dias = diasDesde(ultimoMensaje);
+      // El silencio se cuenta sin el seguimiento automático: que el agente le
+      // haya escrito ayer no quiere decir que la conversación esté viva, y si
+      // contara, cada seguimiento sin respuesta sacaría al lead de esta lista
+      // justo cuando más falta hace que lo vea la dueña.
+      const ultimoDeVerdad = [...lista].reverse().find(m => m.tipo_mensaje !== 'seguimiento') || lista[lista.length - 1];
+      const dias = diasDesde(ultimoDeVerdad.recibido_en);
       if (dias < DIAS_PARA_ENFRIARSE || dias > DIAS_PARA_DARLO_POR_PERDIDO) continue;
 
       resumen.frios++;
@@ -240,6 +245,7 @@ router.get('/', async (req, res) => {
 
 module.exports = router;
 module.exports.proyectoDeInteres = proyectoDeInteres;
+module.exports.palabrasPropias = palabrasPropias;
 module.exports.mensajeSugerido = mensajeSugerido;
 module.exports.esAlcanzable = esAlcanzable;
 module.exports.DIAS_PARA_ENFRIARSE = DIAS_PARA_ENFRIARSE;

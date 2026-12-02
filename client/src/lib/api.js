@@ -132,6 +132,10 @@ export const obtenerCompradores = () => pedir('/aprendizaje/compradores');
  */
 export const obtenerEmbudo = () => pedir('/embudo');
 
+// El seguimiento automático: si está encendido, qué mandó y cuántos contestaron.
+export const obtenerSeguimiento = () => pedir('/seguimiento');
+export const guardarSeguimiento = (activo) => pedirJSON('/seguimiento', 'PUT', { activo });
+
 // ── Avisos ────────────────────────────────────────────────────────────────────
 // Lo que el agente le avisa a la dueña: visitas agendadas, clientes que piden
 // hablar con ella, y el resumen de cada mañana. Con el resultado de cada canal,
