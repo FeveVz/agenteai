@@ -246,6 +246,7 @@ router.get('/', async (req, res) => {
 module.exports = router;
 module.exports.proyectoDeInteres = proyectoDeInteres;
 module.exports.palabrasPropias = palabrasPropias;
+module.exports.dondeQuedo = dondeQuedo;
 module.exports.mensajeSugerido = mensajeSugerido;
 module.exports.esAlcanzable = esAlcanzable;
 module.exports.DIAS_PARA_ENFRIARSE = DIAS_PARA_ENFRIARSE;

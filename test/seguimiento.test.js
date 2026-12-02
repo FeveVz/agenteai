@@ -17,6 +17,10 @@ const { lineasConVoseo } = require('./ayudas/voseo');
 //
 //  Es lo único que el agente manda sin que nadie le haya escrito primero, así
 //  que lo que se prueba acá es sobre todo a quién NO se le escribe.
+//
+//  Hoy está APAGADO (ver "Está apagado", más abajo). Estas pruebas siguen
+//  porque el reporte en Excel para la dueña decide con las mismas reglas en
+//  qué quedó cada conversación.
 // ═══════════════════════════════════════════════════════════════════
 
 const AHORA = Date.parse('2026-12-02T20:00:00Z'); // 15:00 en Ica
@@ -203,52 +207,45 @@ test('al que se fue a conversarlo se le da tiempo de conversarlo', () => {
   assert.strictEqual(evaluar(mensajes(seg.HORAS_SI_LO_IBA_A_PENSAR + 0.5)).camino, 'mensaje');
 });
 
-// ── A nadie se le pasa la ventana ───────────────────────────────────
+// ── Está apagado ────────────────────────────────────────────────────
 
-test('con las corridas del cron, toda conversación tiene una dentro de sus 24 horas', () => {
-  // Vercel dispara cada cron en cualquier minuto de su hora. Para cada minuto
-  // del día en que un cliente puede callarse, tiene que haber una corrida
-  // cuya hora ENTERA caiga después de la espera y antes de que cierre la
-  // ventana. Si alguien cambia los horarios o sube la espera, esto avisa.
-  const vercel = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'vercel.json'), 'utf8'));
-  const horasDeIca = vercel.crons
-    .filter(c => c.path === '/api/cron/seguimiento')
-    .map(c => (Number(c.schedule.split(' ')[1]) + 24 - 5) % 24);
+test('está apagado: sin corridas programadas, sin ruta que lo dispare y con el interruptor en falso', async () => {
+  // El mismo 2 de diciembre el dueño decidió que al cliente le escribe la
+  // dueña, con el reporte en Excel, y no el agente por su cuenta. Apagado
+  // quiere decir que no queda ningún camino por el que salga un mensaje: ni
+  // Vercel lo llama, ni hay ruta que lo corra, ni corre aunque lo llamen.
+  const leer = (...partes) => fs.readFileSync(path.join(__dirname, '..', ...partes), 'utf8');
 
-  assert.ok(horasDeIca.length >= 2, 'tiene que haber más de una corrida al día');
+  const vercel = JSON.parse(leer('vercel.json'));
+  assert.deepStrictEqual(vercel.crons.filter(c => /seguimiento/.test(c.path)), []);
 
-  // Las corridas, en minutos desde la medianoche de hoy, para hoy y mañana.
-  const corridas = [0, 1].flatMap(dia => horasDeIca.map(h => dia * 1440 + h * 60));
+  const cron = leer('server', 'routes', 'cron.js');
+  assert.ok(!cron.includes('services/seguimiento'), 'cron.js no tiene que cargar el seguimiento');
+  assert.ok(!cron.includes("'/seguimiento'"), 'no tiene que haber ruta /api/cron/seguimiento');
 
-  for (const espera of [seg.HORAS_DE_SILENCIO, seg.HORAS_SI_LO_IBA_A_PENSAR]) {
-    for (let t = 0; t < 1440; t++) {
-      const desde = t + espera * 60;
-      const hasta = t + 23.5 * 60;
-      const alcanza = corridas.some(c => c >= desde && c + 59 < hasta);
-      assert.ok(alcanza, `quien calla a las ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')} `
-        + `(espera de ${espera} h) no tiene ninguna corrida dentro de su ventana`);
-    }
-  }
+  assert.ok(!leer('server', 'app.js').includes('/api/seguimiento'), 'el panel ya no tiene ruta del seguimiento');
+  assert.ok(!fs.existsSync(path.join(__dirname, '..', 'server', 'routes', 'seguimiento.js')));
 
-  // Y ninguna corrida cae en una hora en la que no se le escribe a un cliente.
-  const fuente = fs.readFileSync(path.join(__dirname, '..', 'server', 'routes', 'cron.js'), 'utf8');
-  const franja = fuente.match(/FRANJA_DE_SEGUIMIENTO = \{ desde: (\d+), hasta: (\d+) \}/);
-  assert.ok(franja, 'la ruta del seguimiento tiene que tener franja horaria');
-  for (const h of horasDeIca) {
-    assert.ok(h >= Number(franja[1]) && h < Number(franja[2]), `la corrida de las ${h}:00 cae fuera de la franja`);
-  }
+  assert.strictEqual(seg.SEGUIMIENTO_ENCENDIDO, false);
+
+  // Y si algo lo llama igual, devuelve "apagado" sin tocar la base.
+  const base = { from() { throw new Error('apagado no tiene que leer ni escribir nada'); } };
+  const r = await seg.correrSeguimiento({ supabase: base });
+  assert.strictEqual(r.apagado, true);
+  assert.strictEqual(r.enviados, 0);
+  assert.strictEqual(r.plantillas, 0);
 });
 
-test('la ruta del seguimiento existe, va antes de la genérica y no corre con un HEAD', () => {
-  // El 2 de diciembre un HEAD "para ver si la ruta existía" mandó un mensaje
-  // de verdad: Express atiende HEAD con el manejador de GET.
+test('la ruta genérica del cron no atiende /seguimiento ni corre con un HEAD', () => {
+  // Sin ruta propia, /api/cron/seguimiento cae en /:momento, que solo conoce
+  // "diario" y "cierre". Y sigue sin correr con un HEAD: el 2 de diciembre un
+  // HEAD "para ver si la ruta existía" mandó un mensaje de verdad.
   const fuente = fs.readFileSync(path.join(__dirname, '..', 'server', 'routes', 'cron.js'), 'utf8');
-  const suya = fuente.indexOf("router.get('/seguimiento'");
-  const generica = fuente.indexOf("router.get('/:momento'");
+  const momentos = fuente.match(/const MOMENTOS = \{([\s\S]*?)\n\};/);
 
-  assert.ok(suya > 0 && generica > 0);
-  assert.ok(suya < generica, "'/seguimiento' tiene que registrarse antes que '/:momento'");
-  assert.strictEqual((fuente.match(/req\.method !== 'GET'/g) || []).length, 2);
+  assert.ok(momentos, 'cron.js tiene que declarar sus momentos');
+  assert.deepStrictEqual((momentos[1].match(/^\s*(\w+):/gm) || []).map(m => m.trim()), ['diario:', 'cierre:']);
+  assert.strictEqual((fuente.match(/req\.method !== 'GET'/g) || []).length, 1);
 });
 
 // ── De qué proyecto se le habla ─────────────────────────────────────
@@ -411,24 +408,29 @@ test('los acentos que el modelo rompe al escribir JSON se arreglan, y lo que no,
 
 // ── El interruptor ──────────────────────────────────────────────────
 
-test('viene encendido, se puede apagar y guardar otra preferencia no lo vuelve a encender', () => {
-  assert.strictEqual(avisos.leerPreferencias({}).seguimiento_automatico, true);
+test('nada de lo guardado en la base lo puede volver a encender', () => {
+  // Mientras estuvo encendido, el interruptor era una preferencia del panel.
+  // Ya no: si quedó un "true" guardado de esos días, no se lee ni se vuelve a
+  // escribir, y lo demás de las preferencias sigue intacto.
+  const guardado = { webhook_url: JSON.stringify({ whatsapp: '960912186', seguimiento_automatico: true }) };
+  const leido = avisos.leerPreferencias(guardado);
 
-  const apagado = { webhook_url: avisos.serializarPreferencias({ whatsapp: '960912186', seguimiento_automatico: false }) };
-  assert.strictEqual(avisos.leerPreferencias(apagado).seguimiento_automatico, false);
-
-  // Lo que hace la pantalla de avisos al guardar: parte de lo guardado.
-  const despues = { webhook_url: avisos.serializarPreferencias({ ...avisos.leerPreferencias(apagado), compartir_numero: false }) };
-  assert.strictEqual(avisos.leerPreferencias(despues).seguimiento_automatico, false);
-  assert.strictEqual(avisos.leerPreferencias(despues).whatsapp, '+51960912186');
+  assert.ok(!('seguimiento_automatico' in leido));
+  assert.ok(!avisos.serializarPreferencias(leido).includes('seguimiento'));
+  assert.strictEqual(leido.whatsapp, '+51960912186');
 });
 
 test('la plantilla tiene las tres variables que el código le manda', () => {
   assert.deepStrictEqual(seg.TEXTO_DE_LA_PLANTILLA.match(/\{\{\d\}\}/g), ['{{1}}', '{{2}}', '{{3}}']);
 });
 
-test('nada de voseo en lo que el seguimiento le dice al modelo ni en su pantalla', () => {
-  for (const archivo of ['server/services/seguimiento.js', 'server/routes/seguimiento.js', 'client/src/components/TabEmbudo.jsx']) {
+test('nada de voseo en lo que se le dice al modelo, en la pantalla ni en el reporte para la dueña', () => {
+  const archivos = [
+    'server/services/seguimiento.js', 'client/src/components/TabEmbudo.jsx',
+    // Los mensajes del reporte salen tal cual por el WhatsApp de la dueña.
+    'scripts/reporte-contactos.mjs', 'scripts/reporte_contactos.py',
+  ];
+  for (const archivo of archivos) {
     const encontradas = lineasConVoseo(fs.readFileSync(path.join(__dirname, '..', archivo), 'utf8'));
     assert.deepStrictEqual(encontradas, [],
       `voseo en ${archivo}: ${encontradas.map(e => `${e.linea}: ${e.texto.trim()}`).join(' | ')}`);

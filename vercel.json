@@ -24,18 +24,6 @@
     {
       "path": "/api/cron/cierre",
       "schedule": "30 23 * * *"
-    },
-    {
-      "path": "/api/cron/seguimiento",
-      "schedule": "0 15 * * *"
-    },
-    {
-      "path": "/api/cron/seguimiento",
-      "schedule": "0 19 * * *"
-    },
-    {
-      "path": "/api/cron/seguimiento",
-      "schedule": "0 23 * * *"
     }
   ]
 }

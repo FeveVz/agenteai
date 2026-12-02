@@ -19,7 +19,16 @@
  *      Sale la plantilla, una vez por cliente, y si contesta se abre la
  *      ventana y el agente sigue como siempre.
  *
- * Lo llama el cron tres veces al día, en horas en que una persona contesta.
+ * APAGADO desde el 2 de diciembre de 2026, por decisión del dueño: nada lo
+ * llama y, aunque algo lo llamara, no manda (ver SEGUIMIENTO_ENCENDIDO). Lo
+ * reemplaza el reporte en Excel de scripts/reporte-contactos.mjs, con el que
+ * la dueña les escribe ella misma. Ese reporte usa de acá lo que decide en
+ * qué quedó cada conversación (evaluarConversacion, situacionDe,
+ * proyectoReciente), y por eso este archivo sigue en pie.
+ *
+ * Para volver a encenderlo hacen falta las tres cosas: el interruptor de
+ * abajo, la ruta /api/cron/seguimiento y sus corridas en vercel.json (las
+ * dos últimas están en el commit eb75f49).
  *
  * Cómo está repartido el trabajo, que es la lección de todo este proyecto: el
  * modelo lee bien los DATOS y obedece mal las reglas en prosa. Así que el
@@ -31,7 +40,7 @@
 const { obtenerSupabase } = require('../db');
 const { obtenerClienteOpenAI, parametrosDelModelo, describirDiaRelativo, MODELO } = require('./openai');
 const { enviarMensajeWhatsApp, enviarPlantillaWhatsApp } = require('./twilio');
-const { TIPOS_INTERNOS, leerPreferencias } = require('./avisos');
+const { TIPOS_INTERNOS } = require('./avisos');
 const { limpiarWhatsApp } = require('../utils/formatoWhatsApp');
 const { horariosOfrecibles, resolverHorario } = require('../utils/fechas');
 const { proyectoDeInteres, palabrasPropias, esAlcanzable } = require('../routes/embudo');
@@ -41,6 +50,11 @@ const {
 const { tieneVoseo } = require('../utils/voseo');
 
 const TIPO_SEGUIMIENTO = 'seguimiento';
+
+// El interruptor. Está en el código y no en una preferencia del panel a
+// propósito: mientras diga false, nada de lo que se guarde en la base puede
+// hacer que el agente le escriba solo a un cliente.
+const SEGUIMIENTO_ENCENDIDO = false;
 
 // Media hora de aire: un mensaje que sale a las 23 h 59 min puede llegar tarde.
 const HORAS_DE_VENTANA = 23.5;
@@ -671,13 +685,15 @@ async function correrSeguimiento(opciones = {}) {
   const simular = Boolean(opciones.simular);
   const empezo = Date.now();
 
+  // Simular sigue sirviendo (no manda ni guarda nada); mandar de verdad, no.
+  // Va antes de tocar la base: apagado quiere decir que no hace nada.
+  if (!simular && !SEGUIMIENTO_ENCENDIDO) {
+    return { apagado: true, revisadas: 0, enviados: 0, plantillas: 0, descartados: 0, detalle: [] };
+  }
+
   const { data: config, error } = await supabase
     .from('configuracion_agencia').select('*').order('id').limit(1).single();
   if (error) throw error;
-
-  if (!simular && leerPreferencias(config).seguimiento_automatico === false) {
-    return { apagado: true, revisadas: 0, enviados: 0, plantillas: 0, descartados: 0, detalle: [] };
-  }
 
   const plantilla = (process.env.TWILIO_PLANTILLA_SEGUIMIENTO || '').trim();
   // Sin plantilla no hace falta mirar más atrás de una semana: alcanza para
@@ -852,6 +868,7 @@ async function estadisticas(supabase, dias = 7) {
 
 module.exports = {
   TIPO_SEGUIMIENTO,
+  SEGUIMIENTO_ENCENDIDO,
   TEXTO_DE_LA_PLANTILLA,
   HORAS_DE_SILENCIO,
   HORAS_SI_LO_IBA_A_PENSAR,

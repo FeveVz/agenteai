@@ -310,7 +310,8 @@ test('la mañana y el cierre son dos avisos distintos del mismo día', async () 
 
   const vercel = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'vercel.json'), 'utf8'));
   const rutas = [...new Set((vercel.crons || []).map(c => c.path))].sort();
-  assert.deepStrictEqual(rutas, ['/api/cron/cierre', '/api/cron/diario', '/api/cron/seguimiento']);
+  // Solo estas dos: lo único que corre a su hora son los mensajes a la dueña.
+  assert.deepStrictEqual(rutas, ['/api/cron/cierre', '/api/cron/diario']);
 });
 
 test('si el agente no puede contestar, la dueña se entera y sabe por qué', async () => {

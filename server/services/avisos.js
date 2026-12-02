@@ -125,8 +125,6 @@ function leerPreferencias(config) {
     whatsapp: normalizarNumero(guardado.whatsapp),
     // Si el agente le da ese número al cliente que pide hablar con ella.
     compartir_numero: guardado.compartir_numero !== false,
-    // Si el agente retoma solo las conversaciones que se quedaron en silencio.
-    seguimiento_automatico: guardado.seguimiento_automatico !== false,
     activos,
   };
 }
@@ -140,7 +138,6 @@ function serializarPreferencias(preferencias) {
   return JSON.stringify({
     whatsapp: normalizarNumero(p.whatsapp),
     compartir_numero: p.compartir_numero !== false,
-    seguimiento_automatico: p.seguimiento_automatico !== false,
     activos,
   });
 }
@@ -603,16 +600,6 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana') {
     }
 
     partes.push(`*Ayer* ${escribieronTantos(escribieron)}.`);
-
-    // Lo que el agente hizo por su cuenta. Se carga acá adentro porque
-    // seguimiento.js ya depende de este archivo.
-    const seguimiento = await require('./seguimiento').estadisticas(supabase, 1).catch(() => null);
-    if (seguimiento && seguimiento.enviados > 0) {
-      const n = seguimiento.enviados;
-      const r = seguimiento.respondieron;
-      partes.push(`*Seguimiento:* el agente retomó ${n === 1 ? 'una conversación que se había' : `${n} conversaciones que se habían`} `
-        + `quedado en silencio. ${r === 0 ? 'Todavía no contestó nadie.' : (r === 1 ? 'Ya contestó una.' : `Ya contestaron ${r}.`)}`);
-    }
 
     const sinCerrar = todas.filter(v => String(v.fecha_visita).startsWith(ayer) && v.estado === 'confirmada');
     if (sinCerrar.length) {

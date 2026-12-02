@@ -12,7 +12,6 @@ const { router: archivosRouter } = require('./routes/archivos');
 const aprendizajeRouter = require('./routes/aprendizaje');
 const embudoRouter = require('./routes/embudo');
 const avisosRouter = require('./routes/avisos');
-const seguimientoRouter = require('./routes/seguimiento');
 const cronRouter = require('./routes/cron');
 const authRouter = require('./routes/auth');
 const { router: agendaRouter } = require('./routes/agenda');
@@ -147,7 +146,6 @@ app.use('/api/archivos', requiereAuth, archivosRouter);
 app.use('/api/aprendizaje', requiereAuth, aprendizajeRouter);
 app.use('/api/embudo', requiereAuth, embudoRouter);
 app.use('/api/avisos', requiereAuth, avisosRouter);
-app.use('/api/seguimiento', requiereAuth, seguimientoRouter);
 
 const distPath = path.join(__dirname, '..', 'client', 'dist');
 app.use(express.static(distPath));

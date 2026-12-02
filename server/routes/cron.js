@@ -1,8 +1,10 @@
 /**
  * Lo que corre solo, a sus horas.
  *
- * Son dos cosas: los mensajes del día para la dueña (mañana y tarde) y el
- * seguimiento a los clientes que se quedaron en silencio (ver más abajo).
+ * Son los dos mensajes del día para la dueña: el de la mañana y el de la
+ * tarde. Nada de lo que corre acá le escribe a un cliente: el seguimiento
+ * automático se apagó el 2 de diciembre de 2026 y lo reemplaza el reporte en
+ * Excel (scripts/reporte-contactos.mjs), con el que la dueña escribe ella.
  *
  * Vercel llama a esta ruta cada mañana (ver vercel.json). Le manda a la dueña
  * el resumen del día: las visitas de hoy y de mañana con su punto de recojo,
@@ -18,7 +20,6 @@
 const express = require('express');
 const { obtenerSupabase } = require('../db');
 const { avisarResumenDiario, avisarCierreDiario } = require('../services/avisos');
-const { correrSeguimiento } = require('../services/seguimiento');
 const { minutosDelDiaEnPeru } = require('../utils/fechas');
 
 const router = express.Router();
@@ -48,47 +49,6 @@ const MOMENTOS = {
   diario: { enviar: avisarResumenDiario, desde: 6, hasta: 12 },
   cierre: { enviar: avisarCierreDiario, desde: 17, hasta: 23 },
 };
-
-// GET /api/cron/seguimiento — retomar las conversaciones que quedaron en silencio
-//
-// Corre tres veces al día: 10:00, 14:00 y 18:00 de Ica. Son tres para que a
-// nadie se le pase la ventana de 24 horas de WhatsApp sin que le toque una
-// corrida, y en horas en que una persona contesta un mensaje.
-//
-// Va ANTES de /:momento, que si no se la queda.
-//
-// Llamarla de más no le escribe dos veces a nadie: cada conversación recibe
-// un solo seguimiento por silencio, y eso se decide contra la base, no acá.
-// La franja está para que una llamada fuera de horario no le escriba a un
-// cliente a las once de la noche.
-const FRANJA_DE_SEGUIMIENTO = { desde: 9, hasta: 20 };
-
-router.get('/seguimiento', async (req, res) => {
-  // Express atiende HEAD con el manejador de GET. Acá no.
-  if (req.method !== 'GET') return res.status(405).end();
-  if (!autorizado(req)) return res.status(401).json({ error: 'No autorizado.' });
-
-  const hora = Math.floor(minutosDelDiaEnPeru() / 60);
-  if (hora < FRANJA_DE_SEGUIMIENTO.desde || hora >= FRANJA_DE_SEGUIMIENTO.hasta) {
-    return res.json({ ok: true, fuera_de_hora: true });
-  }
-
-  try {
-    const r = await correrSeguimiento();
-    // Solo cuentas: la ruta es pública.
-    res.json({
-      ok: true,
-      apagado: Boolean(r.apagado),
-      revisadas: r.revisadas,
-      enviados: r.enviados,
-      plantillas: r.plantillas,
-      descartados: r.descartados,
-    });
-  } catch (error) {
-    console.error('[Cron] Falló el seguimiento:', error.message);
-    res.status(500).json({ error: 'No se pudo correr el seguimiento.' });
-  }
-});
 
 router.get('/:momento', async (req, res) => {
   const momento = MOMENTOS[req.params.momento];
