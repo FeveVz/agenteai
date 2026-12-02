@@ -15,6 +15,7 @@
 const express = require('express');
 const { obtenerSupabase } = require('../db');
 const { avisarResumenDiario, avisarCierreDiario } = require('../services/avisos');
+const { minutosDelDiaEnPeru } = require('../utils/fechas');
 
 const router = express.Router();
 
@@ -32,12 +33,28 @@ function autorizado(req) {
 // Son dos y no uno porque el canal de WhatsApp se sostiene de que la dueña
 // conteste: con un solo mensaje diario, un día sin responder la deja sin
 // avisos. Con dos, contestar cualquiera alcanza.
-const MOMENTOS = { diario: avisarResumenDiario, cierre: avisarCierreDiario };
+//
+// Cada uno tiene su franja horaria de Ica, y fuera de ella la ruta no manda
+// nada. No es paranoia: la ruta es pública y contesta a cualquier GET o HEAD,
+// y el 2 de diciembre una simple comprobación de que la ruta existía le mandó
+// a la dueña el "cierre del día" a las 7:34 de la mañana. La clave por día
+// evita el duplicado, pero no evita que salga a deshora. La franja es ancha
+// porque Vercel dispara el cron en cualquier momento de su hora.
+const MOMENTOS = {
+  diario: { enviar: avisarResumenDiario, desde: 6, hasta: 12 },
+  cierre: { enviar: avisarCierreDiario, desde: 17, hasta: 23 },
+};
 
 router.get('/:momento', async (req, res) => {
-  const enviar = MOMENTOS[req.params.momento];
-  if (!enviar) return res.status(404).json({ error: 'No existe.' });
+  const momento = MOMENTOS[req.params.momento];
+  if (!momento) return res.status(404).json({ error: 'No existe.' });
   if (!autorizado(req)) return res.status(401).json({ error: 'No autorizado.' });
+
+  const hora = Math.floor(minutosDelDiaEnPeru() / 60);
+  if (hora < momento.desde || hora >= momento.hasta) {
+    return res.json({ ok: true, enviado: false, fuera_de_hora: true });
+  }
+  const { enviar } = momento;
 
   try {
     const supabase = obtenerSupabase();

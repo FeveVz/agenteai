@@ -312,3 +312,24 @@ test('la mañana y el cierre son dos avisos distintos del mismo día', async () 
   const rutas = (vercel.crons || []).map(c => c.path).sort();
   assert.deepStrictEqual(rutas, ['/api/cron/cierre', '/api/cron/diario']);
 });
+
+test('las rutas del cron no mandan nada fuera de su hora', () => {
+  // El 2 de diciembre, comprobar que /api/cron/cierre existía le mandó a la
+  // dueña el "cierre del día" a las 7:34 de la mañana: la ruta es pública y
+  // contesta a cualquier GET o HEAD. La clave evita el duplicado, no la deshora.
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const fuente = fs.readFileSync(path.join(__dirname, '..', 'server', 'routes', 'cron.js'), 'utf8');
+
+  assert.match(fuente, /fuera_de_hora: true/);
+  assert.match(fuente, /diario: \{ enviar: avisarResumenDiario, desde: 6, hasta: 12 \}/);
+  assert.match(fuente, /cierre: \{ enviar: avisarCierreDiario, desde: 17, hasta: 23 \}/);
+
+  // Y las horas del cron caen dentro de su franja: 12:00 UTC son las 7:00 de
+  // Ica, 23:30 UTC son las 18:30.
+  const vercel = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'vercel.json'), 'utf8'));
+  const horaDeIca = (cron) => (Number(cron.schedule.split(' ')[1]) + 24 - 5) % 24;
+  const porRuta = Object.fromEntries(vercel.crons.map(c => [c.path, horaDeIca(c)]));
+  assert.ok(porRuta['/api/cron/diario'] >= 6 && porRuta['/api/cron/diario'] < 12);
+  assert.ok(porRuta['/api/cron/cierre'] >= 17 && porRuta['/api/cron/cierre'] < 23);
+});
