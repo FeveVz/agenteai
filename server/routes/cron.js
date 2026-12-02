@@ -14,7 +14,7 @@
 
 const express = require('express');
 const { obtenerSupabase } = require('../db');
-const { avisarResumenDiario } = require('../services/avisos');
+const { avisarResumenDiario, avisarCierreDiario } = require('../services/avisos');
 
 const router = express.Router();
 
@@ -24,8 +24,19 @@ function autorizado(req) {
   return req.headers.authorization === `Bearer ${secreto}`;
 }
 
-// GET /api/cron/diario
-router.get('/diario', async (req, res) => {
+// Los dos mensajes del día comparten todo menos el contenido.
+//
+// GET /api/cron/diario  — 7:00 de Ica: lo que viene hoy
+// GET /api/cron/cierre  — 18:30 de Ica: cómo quedó el día y lo de mañana
+//
+// Son dos y no uno porque el canal de WhatsApp se sostiene de que la dueña
+// conteste: con un solo mensaje diario, un día sin responder la deja sin
+// avisos. Con dos, contestar cualquiera alcanza.
+const MOMENTOS = { diario: avisarResumenDiario, cierre: avisarCierreDiario };
+
+router.get('/:momento', async (req, res) => {
+  const enviar = MOMENTOS[req.params.momento];
+  if (!enviar) return res.status(404).json({ error: 'No existe.' });
   if (!autorizado(req)) return res.status(401).json({ error: 'No autorizado.' });
 
   try {
@@ -34,7 +45,7 @@ router.get('/diario', async (req, res) => {
       .from('configuracion_agencia').select('*').order('id').limit(1).single();
     if (error) throw error;
 
-    const resultado = await avisarResumenDiario(config, { supabase });
+    const resultado = await enviar(config, { supabase });
 
     // Nada del contenido en la respuesta: la ruta es pública.
     res.json({
@@ -44,7 +55,7 @@ router.get('/diario', async (req, res) => {
       apagado: Boolean(resultado.apagado),
     });
   } catch (error) {
-    console.error('[Cron] Falló el resumen diario:', error.message);
+    console.error(`[Cron] Falló el mensaje de ${req.params.momento}:`, error.message);
     res.status(500).json({ error: 'No se pudo generar el resumen.' });
   }
 });

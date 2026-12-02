@@ -277,3 +277,38 @@ test('un propietario no es un comprador', () => {
     /ya es propietaria/,
   );
 });
+
+// ═══════════════════════════════════════════════════════════════════
+//  La cadena del "hola diario"
+//
+//  Sin plantilla aprobada, WhatsApp solo deja escribirle a la dueña durante
+//  24 horas desde su último mensaje. Todo lo de abajo cuida que esa cadena no
+//  se corte por un detalle.
+// ═══════════════════════════════════════════════════════════════════
+
+test('contestar el resumen enseguida no la deja sin el del día siguiente', async () => {
+  // El caso ideal era justo el que fallaba: contesta el resumen de las 7:00 a
+  // las 7:05, y el del día siguiente llega 23 h 55 min después de su mensaje.
+  // Con el margen de media hora que había, ese resumen no salía.
+  const hace23h55 = new Date(Date.now() - (23 * 60 + 55) * 60000).toISOString();
+  const v = await avisos.ventanaDeWhatsApp(baseFalsa({ ultimoMensajeDeLaDuena: hace23h55 }), '+51960912186');
+  assert.strictEqual(v.abierta, true);
+
+  // Pasadas las 24 horas sí está cerrada: WhatsApp descartaría el mensaje.
+  const hace24h01 = new Date(Date.now() - (24 * 60 + 1) * 60000).toISOString();
+  const cerrada = await avisos.ventanaDeWhatsApp(baseFalsa({ ultimoMensajeDeLaDuena: hace24h01 }), '+51960912186');
+  assert.strictEqual(cerrada.abierta, false);
+});
+
+test('la mañana y el cierre son dos avisos distintos del mismo día', async () => {
+  // Si compartieran la clave, el de la tarde nunca saldría: el de la mañana
+  // ya la habría usado.
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const fuente = fs.readFileSync(path.join(__dirname, '..', 'server', 'services', 'avisos.js'), 'utf8');
+  assert.match(fuente, /esCierre \? 'cierre' : 'resumen'/);
+
+  const vercel = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'vercel.json'), 'utf8'));
+  const rutas = (vercel.crons || []).map(c => c.path).sort();
+  assert.deepStrictEqual(rutas, ['/api/cron/cierre', '/api/cron/diario']);
+});
