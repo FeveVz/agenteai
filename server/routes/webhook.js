@@ -611,11 +611,12 @@ router.post('/whatsapp', async (req, res) => {
           .from('mensajes_whatsapp').update({ tipo_mensaje: TIPO_DUENA }).eq('id', idMensaje);
         if (error) console.error('[Webhook] No se pudo marcar el mensaje de la dueña:', error.message);
       }
-      const resumen = await respuestaParaLaDuena(supabase).catch((err) => {
+      // Su texto viaja porque puede estar cerrando una visita ("10 fue").
+      const resumen = await respuestaParaLaDuena(supabase, textoInicial).catch((err) => {
         console.error('[Webhook] No se pudo armar el resumen para la dueña:', err.message);
         return 'Recibido. No pude armar el resumen ahora, pero los avisos te van a llegar por acá.';
       });
-      console.log(`[Webhook] Mensaje de la dueña (${numeroTelefono}): se responde con el resumen.`);
+      console.log(`[Webhook] Mensaje de la dueña (${numeroTelefono}): se le contesta.`);
       responderATwilio(generarRespuestaTwiML(resumen));
       return;
     }

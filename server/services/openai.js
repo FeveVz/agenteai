@@ -18,6 +18,7 @@ const { obtenerCorreccionesParaPrompt, obtenerMemoriaComprador } = require('./ap
 const { instruccionSegunHistorial, estaEnElLugar } = require('../utils/conversacion');
 const { crearEnlaceAgenda, componerNotas: componerNotasVisita } = require('../routes/agenda');
 const { avisar, avisarVisitaNueva, leerPreferencias, enlaceWhatsApp } = require('./avisos');
+const { esCandidato: esCandidatoAApertura, aperturaParaEsteTurno } = require('./apertura');
 
 // El modelo se elige por variable de entorno para poder comparar candidatos
 // en produccion sin desplegar codigo. Vino clavado en 'gpt-4o' desde el
@@ -1448,7 +1449,43 @@ function herramientaObligada(instruccion) {
   return 'auto';
 }
 
+/**
+ * La primera respuesta a quien llega de un anuncio, si le toca la corta.
+ *
+ * La mitad de los que abren con el texto de un anuncio recibe una apertura
+ * armada por código con los datos del catálogo; la otra mitad, la del modelo.
+ * El porqué y los números están en apertura.js. Devuelve null cuando le toca
+ * al modelo, y también si algo falla: esto nunca puede dejar a alguien sin
+ * respuesta.
+ */
+async function aperturaDeAnuncio(numeroTelefono, mensajeUsuario, historial) {
+  const turno = { numero: numeroTelefono, mensaje: mensajeUsuario, historial };
+  // Se decide sin tocar la base: casi ningún turno es el primero de un anuncio.
+  if (!esCandidatoAApertura(turno)) return null;
+
+  try {
+    const { data, error } = await obtenerSupabase()
+      .from('proyectos')
+      .select('nombre, tipo, descripcion, precio_desde')
+      .eq('activo', true)
+      .order('orden', { ascending: true });
+    if (error) throw error;
+
+    const texto = aperturaParaEsteTurno({ ...turno, proyectos: data || [] });
+    if (texto) console.log(`[Apertura] ${numeroTelefono}: primera respuesta corta, armada sin el modelo.`);
+    return texto;
+  } catch (err) {
+    console.error('[Apertura] No se pudo armar la apertura corta; contesta el modelo:', err.message);
+    return null;
+  }
+}
+
 async function procesarMensajeConIA(numeroTelefono, mensajeUsuario, configEmpresa, historial) {
+  // Va antes de todo lo demás, incluso de crear el cliente de OpenAI: esta
+  // respuesta no depende del modelo ni de que la cuenta tenga saldo.
+  const apertura = await aperturaDeAnuncio(numeroTelefono, mensajeUsuario, historial);
+  if (apertura) return { texto: limpiarWhatsApp(apertura), imagenes: [] };
+
   const openai = obtenerClienteOpenAI();
   const config = configEmpresa || {};
 

@@ -293,8 +293,8 @@ def hoja_resumen(wb, datos, primera, ultima):
     dato(f, 3, f'=COUNTIFS({proyecto},"",{estado},"Pendiente")')
 
     # ── Quiénes no están en la lista ──
-    # Estos tres números no salen de la hoja: se contaron al generar el
-    # archivo, de la base de conversaciones del agente.
+    # Estos números no salen de la hoja: se contaron al generar el archivo,
+    # de la base de conversaciones del agente.
     fuera = datos["fuera"]
     f += 2
     titulo(f, ["No están en la lista", "Clientes", ""])
@@ -302,6 +302,7 @@ def hoja_resumen(wb, datos, primera, ultima):
         ("Ya tienen una visita agendada (hoja «Próximas visitas»)", fuera.get("con_visita_agendada", 0)),
         ("Llegaron sin número de teléfono (no se les puede escribir)", fuera.get("sin_numero", 0)),
         ("Dijeron que no les interesa", fuera.get("dijo_que_no", 0)),
+        ("Ya separaron o compraron después de su visita", fuera.get("ya_compraron", 0)),
     ]:
         f += 1
         dato(f, 1, texto)

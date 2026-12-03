@@ -40,6 +40,7 @@ const { obtenerSupabase } = require('../db');
 const { enviarMensajeWhatsApp, enviarPlantillaWhatsApp } = require('./twilio');
 const { enviarCorreo, construirHtmlAviso, construirHtml, separarRecojo } = require('./email');
 const { fechaHoyEnPeru, minutosDelDiaEnPeru, formatearFechaCompleta } = require('../utils/fechas');
+const { leerSinCerrar, bloqueSinCerrar, atenderCierre } = require('./cierreDeVisitas');
 
 // Los avisos viven en mensajes_whatsapp, pero no son de ningún comprador.
 const CANAL_AVISOS = 'avisos';
@@ -553,12 +554,14 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana') {
   const ayer = diaAnterior(hoy);
   const esCierre = momento === 'cierre';
 
-  const [visitas, pendientes, escribieron] = await Promise.all([
+  const [visitas, pendientes, escribieron, sinCerrar] = await Promise.all([
     supabase.from('visitas').select('*')
       .gte('fecha_visita', `${ayer}T00:00:00`).lte('fecha_visita', `${manana}T23:59:59`)
       .neq('estado', 'cancelada').order('fecha_visita'),
     pendientesDeAtender(supabase).catch(() => []),
     cuantosEscribieron(supabase, esCierre ? hoy : ayer).catch(() => 0),
+    // Si esta lectura falla, el resumen sale igual, sin el bloque.
+    leerSinCerrar(supabase).catch(() => []),
   ]);
 
   const todas = visitas.data || [];
@@ -576,15 +579,6 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana') {
     partes.push(`${saludo}. Así cerró el ${diaSemana} ${numeroDia}:`);
     partes.push(`*Hoy* ${escribieronTantos(escribieron)}.`);
 
-    // Las visitas de hoy que ya pasaron y nadie cerró: se pregunta el mismo
-    // día, que es cuando todavía se acuerda de cómo le fue.
-    const ahora = `${String(Math.floor(minutos / 60)).padStart(2, '0')}:${String(minutos % 60).padStart(2, '0')}`;
-    const sinCerrar = deHoy.filter(v => v.estado === 'confirmada' && String(v.fecha_visita).slice(11, 16) < ahora);
-    if (sinCerrar.length) {
-      partes.push(`*¿Cómo te fue?* ${sinCerrar.map(v => v.nombre_cliente).join(', ')} tenía visita hoy y sigue como confirmada. `
-        + 'Márcala en el panel como realizada o como que no asistió.');
-    }
-
     partes.push(deManana.length
       ? `*Mañana (${deManana.length})*\n${deManana.map(lineaDeVisita).join('\n')}`
       : '*Mañana:* ninguna visita agendada todavía.');
@@ -600,16 +594,18 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana') {
     }
 
     partes.push(`*Ayer* ${escribieronTantos(escribieron)}.`);
-
-    const sinCerrar = todas.filter(v => String(v.fecha_visita).startsWith(ayer) && v.estado === 'confirmada');
-    if (sinCerrar.length) {
-      partes.push(`*Sin cerrar:* ${sinCerrar.map(v => v.nombre_cliente).join(', ')} tenía visita ayer y sigue como confirmada. `
-        + 'Márcala en el panel como realizada o como que no asistió.');
-    }
   }
 
   const esperando = bloquePendientes(pendientes);
   if (esperando) partes.splice(esCierre ? 2 : 1, 0, esperando);
+
+  // Las visitas que ya pasaron y nadie cerró. Antes esto pedía entrar al panel
+  // a marcarlas y en tres meses no se marcó ninguna: ahora se cierran
+  // contestando este mismo mensaje (ver cierreDeVisitas.js). En la tarde va la
+  // lista entera, que es cuando se acuerda de cómo le fue; en la mañana, corta,
+  // para no tapar las visitas del día.
+  const porCerrar = bloqueSinCerrar(sinCerrar, { maximo: esCierre ? 6 : 3, hoy });
+  if (porCerrar) partes.push(porCerrar);
 
   partes.push(PEDIDO_DE_RESPUESTA);
 
@@ -617,7 +613,7 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana') {
     titulo: esCierre ? `Cierre del ${diaSemana} ${numeroDia}` : `Tu resumen del ${diaSemana} ${numeroDia}`,
     cuerpo: partes.join('\n\n'),
     clave: `${esCierre ? 'cierre' : 'resumen'}:${hoy}`,
-    hay: { hoy: deHoy.length, manana: deManana.length, pendientes: pendientes.length },
+    hay: { hoy: deHoy.length, manana: deManana.length, pendientes: pendientes.length, sin_cerrar: sinCerrar.length },
   };
 }
 
@@ -676,8 +672,20 @@ async function avisarCierreDiario(config, opciones = {}) {
  * le lleguen en el momento, y le trae el resumen. Si acaba de recibirlo —o
  * sea, está contestando el de la mañana con un 👍— no se le repite entero:
  * se le confirma hasta cuándo quedó abierto el canal.
+ *
+ * Y si lo que escribe es cómo terminó una visita ("10 fue", "no vino"), eso
+ * se anota y se le confirma: es la respuesta que el propio resumen le pide.
+ *
+ * @param texto  Lo que escribió. Sin texto se comporta como antes.
  */
-async function respuestaParaLaDuena(supabase = obtenerSupabase()) {
+async function respuestaParaLaDuena(supabase = obtenerSupabase(), texto = '') {
+  const cierre = await atenderCierre(supabase, texto).catch((err) => {
+    // Un fallo acá no puede dejarla sin respuesta: sigue al resumen.
+    console.error('[Avisos] No se pudo atender el cierre de visitas:', err.message);
+    return null;
+  });
+  if (cierre) return cierre;
+
   const haceTresHoras = new Date(Date.now() - 3 * 3600000).toISOString();
   const recientes = await listarAvisos(supabase, { limite: 10, desde: haceTresHoras }).catch(() => []);
   const yaLoTiene = recientes.some(a => a.tipo === 'resumen_diario' && a.por_whatsapp === 'ok');

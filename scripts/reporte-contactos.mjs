@@ -28,6 +28,7 @@ const { TIPOS_INTERNOS, leerPreferencias, normalizarNumero, enlaceWhatsApp } = r
 const { evaluarConversacion, situacionDe, proyectoReciente } = require('../server/services/seguimiento');
 const { esAlcanzable, dondeQuedo } = require('../server/routes/embudo');
 const { aceptoVisita, proponeVisita, mandoEnlace, yaVisito } = require('../server/utils/conversacion');
+const { resultadoDe } = require('../server/services/cierreDeVisitas');
 
 const raiz = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const supabase = obtenerSupabase();
@@ -91,6 +92,10 @@ function mensajePara(caso, { nombre, proyecto, duena, fechaVisita }) {
       return `${hola}, ${soy}. Vi que escribiste y tu consulta se quedó sin respuesta, mil disculpas. Cuéntame qué necesitas saber y te lo resuelvo ahora.`;
     case 'tuvo_visita':
       return `${hola}, ${soy}. Te escribo por la visita que teníamos el ${fechaVisita}: ¿cómo te fue, qué te pareció? Si no llegaste a ir o quieres verlo otra vez, lo coordinamos.`;
+    case 'fue_a_la_visita':
+      return `${hola}, ${soy}. Gracias por la visita del ${fechaVisita}. ¿Qué te pareció ${elProyecto}? Si quieres, vemos juntos qué lote te conviene y cómo separarlo.`;
+    case 'no_asistio':
+      return `${hola}, ${soy}. Teníamos una visita el ${fechaVisita} y no pudimos vernos. ¿Quieres que la pasemos a otro día? Dime cuál te queda mejor y lo coordinamos.`;
     case 'quiso_agendar':
       return `${hola}, ${soy}. Vi que querías ir a conocer ${elProyecto} y no llegamos a fijar el horario. ¿Qué día y a qué hora te queda mejor?`;
     case 'ya_conoce':
@@ -134,6 +139,8 @@ const MOTIVOS = {
   pidio_hablar: 'Pidió hablar contigo y nadie le escribió',
   sin_respuesta: 'Escribió y el agente no llegó a contestarle',
   tuvo_visita: 'Tenía visita y no se anotó cómo terminó',
+  fue_a_la_visita: 'Fue a la visita: toca cerrar la venta',
+  no_asistio: 'No fue a su visita: ofrécele otra fecha',
   quiso_agendar: 'Quiso ir a visitar y no quedó ningún horario',
   ya_conoce: 'Dice que ya conoce el proyecto o la zona',
   lo_iba_a_pensar: 'Dijo que lo iba a pensar o conversar en casa',
@@ -147,6 +154,7 @@ const MOTIVOS = {
 // Qué tan arriba va cada caso si la conversación es reciente.
 const PRIORIDAD = {
   pidio_hablar: 1, sin_respuesta: 1, tuvo_visita: 1, quiso_agendar: 1, ya_conoce: 1,
+  fue_a_la_visita: 1, no_asistio: 1,
   lo_iba_a_pensar: 2, pregunto_y_callo: 2, otro_pedido: 2,
   solo_la_ficha: 3, ya_le_escribiste: 3, antiguo: 3,
 };
@@ -184,8 +192,18 @@ for (const v of visitasVivas) {
   visitasPorNumero.get(v.numero_telefono).push(v);
 }
 
+// Los plantones se guardan como canceladas (la tabla no tiene otro estado), así
+// que no están entre las vivas: se buscan aparte, el más reciente de cada uno.
+const plantonPorNumero = new Map();
+for (const v of visitas) {
+  if (resultadoDe(v) === 'no_fue') plantonPorNumero.set(v.numero_telefono, v);
+}
+
+// Los tres casos que salen de una visita que ya pasó.
+const DE_UNA_VISITA = ['tuvo_visita', 'fue_a_la_visita', 'no_asistio'];
+
 const filas = [];
-const fuera = { sin_numero: 0, dijo_que_no: 0, con_visita_agendada: 0, muy_antiguos: 0 };
+const fuera = { sin_numero: 0, dijo_que_no: 0, con_visita_agendada: 0, muy_antiguos: 0, ya_compraron: 0 };
 
 for (const [numero, lista] of porNumero) {
   const delCliente = lista.filter(m => m.remitente === 'usuario');
@@ -197,8 +215,19 @@ for (const [numero, lista] of porNumero) {
 
   const pasada = [...susVisitas].reverse().find(v => String(v.fecha_visita).slice(0, 10) < hoyIca);
 
+  // El plantón cuenta si es lo último que pasó con sus visitas: si después
+  // volvió a agendar y fue, manda esa.
+  const planton = plantonPorNumero.get(numero);
+  const noFue = planton && (!pasada || String(planton.fecha_visita) > String(pasada.fecha_visita)) ? planton : null;
+  // La visita de la que se habla en esta fila, si hubo alguna.
+  const suVisita = noFue || pasada || null;
+  const comoTermino = pasada && !noFue ? resultadoDe(pasada) : null;
+
+  // Quien ya separó o compró no necesita que lo persigan.
+  if (comoTermino === 'venta') { fuera.ya_compraron++; continue; }
+
   // A los que llegaron sin teléfono solo se les llega si lo dejaron al agendar.
-  const enlaceBase = enlaceWhatsApp(numero, pasada && pasada.notas);
+  const enlaceBase = enlaceWhatsApp(numero, suVisita && suVisita.notas);
   if (!enlaceBase) { fuera.sin_numero++; continue; }
 
   const ultimoDelCliente = delCliente[delCliente.length - 1];
@@ -214,7 +243,12 @@ for (const [numero, lista] of porNumero) {
   const situacion = situacionDe(lista);
 
   let caso;
-  if (pasada && !['realizada', 'no_asistio'].includes(pasada.estado)) caso = 'tuvo_visita';
+  // Antes esto comparaba contra 'realizada' y 'no_asistio', dos estados que la
+  // tabla no tiene: una visita ya cerrada habría seguido saliendo como "no se
+  // anotó cómo terminó". No se notó porque nunca se había cerrado ninguna.
+  if (noFue) caso = 'no_asistio';
+  else if (pasada && comoTermino === 'fue') caso = 'fue_a_la_visita';
+  else if (pasada) caso = 'tuvo_visita';
   else if (veredicto.motivo === 'la_lleva_la_asesora' || (manual && manual.recibido_en > ultimoDelCliente.recibido_en)) caso = 'ya_le_escribiste';
   else if (veredicto.motivo === 'pidio_una_persona') caso = 'pidio_hablar';
   else if (veredicto.motivo === 'quedo_sin_respuesta') caso = 'sin_respuesta';
@@ -224,8 +258,9 @@ for (const [numero, lista] of porNumero) {
   else caso = situacion;
 
   // La referencia de tiempo: la visita si la hubo, si no su último mensaje.
-  const diasDeReferencia = caso === 'tuvo_visita' ? diasDesde(`${pasada.fecha_visita}-05:00`) : dias;
-  if (diasDeReferencia > DIAS_MAXIMOS && caso !== 'tuvo_visita') { fuera.muy_antiguos++; continue; }
+  const deUnaVisita = DE_UNA_VISITA.includes(caso);
+  const diasDeReferencia = deUnaVisita ? diasDesde(`${suVisita.fecha_visita}-05:00`) : dias;
+  if (diasDeReferencia > DIAS_MAXIMOS && !deUnaVisita) { fuera.muy_antiguos++; continue; }
 
   let prioridad = PRIORIDAD[caso] || 3;
   if (diasDeReferencia > DIAS_RECIENTE) {
@@ -236,18 +271,20 @@ for (const [numero, lista] of porNumero) {
   }
 
   const ficha = memoria.get(numero) || {};
-  const nombreCompleto = String((pasada && pasada.nombre_cliente) || ficha.nombre || '').trim();
-  const proyecto = (pasada && pasada.proyecto_interes) || proyectoReciente(lista, nombresDeProyectos) || '';
+  const nombreCompleto = String((suVisita && suVisita.nombre_cliente) || ficha.nombre || '').trim();
+  const proyecto = (suVisita && suVisita.proyecto_interes) || proyectoReciente(lista, nombresDeProyectos) || '';
 
   const mensaje = mensajePara(caso, {
     nombre: primerNombre(nombreCompleto),
     proyecto,
     duena,
-    fechaVisita: pasada ? fechaCorta(pasada.fecha_visita) : '',
+    fechaVisita: suVisita ? fechaCorta(suVisita.fecha_visita) : '',
   });
 
   let motivo = MOTIVOS[caso];
-  if (caso === 'tuvo_visita') motivo = `Tenía visita el ${fechaCorta(pasada.fecha_visita)} y no se anotó cómo terminó`;
+  if (caso === 'tuvo_visita') motivo = `Tenía visita el ${fechaCorta(suVisita.fecha_visita)} y no se anotó cómo terminó`;
+  if (caso === 'fue_a_la_visita') motivo = `Fue a la visita el ${fechaCorta(suVisita.fecha_visita)}: toca cerrar la venta`;
+  if (caso === 'no_asistio') motivo = `No fue a su visita del ${fechaCorta(suVisita.fecha_visita)}: ofrécele otra fecha`;
   if (caso === 'ya_le_escribiste' && manual) motivo = `Ya le escribiste tú el ${fechaCorta(enIca(manual.recibido_en))}: revisa si te respondió`;
 
   filas.push({
