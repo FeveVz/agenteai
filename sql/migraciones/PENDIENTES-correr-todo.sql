@@ -1,6 +1,11 @@
 -- ══════════════════════════════════════════════════════════════════
 -- TODAS LAS MIGRACIONES PENDIENTES, EN UN SOLO PEGADO
 --
+-- YA CORRIDA en la base de Pamela (xqipcjdidcfvxfndaljd) el 2026-12-04:
+-- 25 columnas, la función incrementar_uso_enlace, los dos CHECK y los dos
+-- índices quedaron creados. Se deja el archivo para bases que se armen
+-- desde un esquema viejo.
+--
 -- Generado el 2026-11-21. Pégalo entero en el editor SQL de Supabase
 -- (proyecto de Pamela) y dale Run. Es idempotente: si alguna columna ya
 -- existe, la salta sin error, asi que se puede correr dos veces sin
