@@ -548,13 +548,13 @@ const PEDIDO_DE_RESPUESTA = 'Respóndeme con cualquier cosa, un 👍 basta, y te
  *
  * @param momento  'manana' (lo que viene hoy) o 'cierre' (cómo quedó el día)
  */
-async function armarResumen(supabase = obtenerSupabase(), momento = 'manana') {
+async function armarResumen(supabase = obtenerSupabase(), momento = 'manana', { probarSaldo } = {}) {
   const hoy = fechaHoyEnPeru();
   const manana = new Date(new Date(`${hoy}T12:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
   const ayer = diaAnterior(hoy);
   const esCierre = momento === 'cierre';
 
-  const [visitas, pendientes, escribieron, sinCerrar] = await Promise.all([
+  const [visitas, pendientes, escribieron, sinCerrar, saldo] = await Promise.all([
     supabase.from('visitas').select('*')
       .gte('fecha_visita', `${ayer}T00:00:00`).lte('fecha_visita', `${manana}T23:59:59`)
       .neq('estado', 'cancelada').order('fecha_visita'),
@@ -562,6 +562,7 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana') {
     cuantosEscribieron(supabase, esCierre ? hoy : ayer).catch(() => 0),
     // Si esta lectura falla, el resumen sale igual, sin el bloque.
     leerSinCerrar(supabase).catch(() => []),
+    estadoDelSaldo(supabase, probarSaldo).catch(() => null),
   ]);
 
   const todas = visitas.data || [];
@@ -599,6 +600,9 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana') {
   const esperando = bloquePendientes(pendientes);
   if (esperando) partes.splice(esCierre ? 2 : 1, 0, esperando);
 
+  // Si el agente estuvo sin saldo, es lo primero que tiene que leer.
+  if (LINEA_DEL_SALDO[saldo]) partes.splice(1, 0, LINEA_DEL_SALDO[saldo]);
+
   // Las visitas que ya pasaron y nadie cerró. Antes esto pedía entrar al panel
   // a marcarlas y en tres meses no se marcó ninguna: ahora se cierran
   // contestando este mismo mensaje (ver cierreDeVisitas.js). En la tarde va la
@@ -613,7 +617,7 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana') {
     titulo: esCierre ? `Cierre del ${diaSemana} ${numeroDia}` : `Tu resumen del ${diaSemana} ${numeroDia}`,
     cuerpo: partes.join('\n\n'),
     clave: `${esCierre ? 'cierre' : 'resumen'}:${hoy}`,
-    hay: { hoy: deHoy.length, manana: deManana.length, pendientes: pendientes.length, sin_cerrar: sinCerrar.length },
+    hay: { hoy: deHoy.length, manana: deManana.length, pendientes: pendientes.length, sin_cerrar: sinCerrar.length, saldo },
   };
 }
 
@@ -623,6 +627,82 @@ async function avisarResumenDiario(config, opciones = {}) {
   const resumen = await armarResumen(supabase, 'manana');
   return avisar('resumen_diario', resumen, config, { supabase });
 }
+
+// ── El saldo de OpenAI ──────────────────────────────────────────────
+
+const SIN_SALDO = /insufficient_quota|credit_balance|no credits|exceeded your current quota/i;
+
+function esFaltaDeSaldo(error) {
+  return SIN_SALDO.test(`${error && error.code} ${error && error.type} ${error && error.message}`);
+}
+
+const TITULO_SIN_SALDO = 'El agente se quedó sin saldo';
+
+/**
+ * ¿El agente tiene saldo? true, false, o null si no se pudo saber (otra
+ * falla, que no es motivo para decirle nada a la dueña).
+ *
+ * Cuesta una respuesta de una palabra, y solo se pregunta cuando hubo un aviso
+ * de falta de saldo desde el último resumen.
+ */
+async function hayaSaldo() {
+  // Se pide recién aquí: openai.js requiere este archivo al cargar.
+  const { obtenerClienteOpenAI, parametrosDelModelo, MODELO } = require('./openai');
+  try {
+    await obtenerClienteOpenAI().chat.completions.create({
+      model: MODELO,
+      messages: [{ role: 'user', content: 'Responde solo: ok' }],
+      ...parametrosDelModelo(MODELO),
+    });
+    return true;
+  } catch (error) {
+    if (esFaltaDeSaldo(error)) return false;
+    console.error('[Avisos] No se pudo comprobar el saldo:', error.message);
+    return null;
+  }
+}
+
+/**
+ * Si desde el último resumen el agente avisó que se quedó sin saldo, el
+ * resumen siguiente le dice a la dueña si ya volvió a contestar.
+ *
+ * El 4 de diciembre se recargó la cuenta y no había cómo decírselo: el aviso
+ * de la falta le había llegado y el de la vuelta no existía. Sale una sola
+ * vez: el resumen que lo lleva ya es posterior a la falta.
+ *
+ * @returns 'volvio', 'sigue' o null (no hay nada que decir).
+ */
+async function estadoDelSaldo(supabase, probar = hayaSaldo) {
+  const desde = new Date(Date.now() - 3 * 86400000).toISOString();
+  const { data, error } = await supabase
+    .from('mensajes_whatsapp')
+    .select('id, respuesta_ia')
+    .eq('numero_telefono', CANAL_AVISOS)
+    .eq('tipo_mensaje', TIPO_AVISO)
+    .gte('recibido_en', desde)
+    .order('id', { ascending: false })
+    .limit(300);
+  if (error || !data) return null;
+
+  // De la más nueva a la más vieja: lo que aparezca primero manda.
+  for (const fila of data) {
+    let meta = {};
+    try { meta = JSON.parse(fila.respuesta_ia || '{}') || {}; } catch { meta = {}; }
+    if (meta.tipo === 'resumen_diario') return null;
+    if (meta.tipo === 'agente_sin_respuesta' && meta.titulo === TITULO_SIN_SALDO) {
+      const hay = await probar();
+      if (hay === true) return 'volvio';
+      if (hay === false) return 'sigue';
+      return null;
+    }
+  }
+  return null;
+}
+
+const LINEA_DEL_SALDO = {
+  volvio: '✅ *Ya recargamos el saldo: estamos en marcha nuevamente.* El agente vuelve a contestarles a todos los clientes.',
+  sigue: '⚠️ *El agente sigue sin saldo.* Mientras no se recargue, a los clientes que escriben solo les llega un mensaje de disculpa.',
+};
 
 /**
  * El agente no pudo contestarle a un cliente.
@@ -635,8 +715,7 @@ async function avisarResumenDiario(config, opciones = {}) {
  * Sale una vez por cliente y por día: si escribe cinco veces, es un aviso.
  */
 async function avisarFallaDelAgente(numeroCliente, error, config, opciones = {}) {
-  const detalle = `${error && error.code} ${error && error.type} ${error && error.message}`;
-  const sinSaldo = /insufficient_quota|credit_balance|no credits|exceeded your current quota/i.test(detalle);
+  const sinSaldo = esFaltaDeSaldo(error);
   const enlace = enlaceWhatsApp(numeroCliente);
 
   const cuerpo = [
@@ -650,7 +729,7 @@ async function avisarFallaDelAgente(numeroCliente, error, config, opciones = {})
   ].join('\n\n');
 
   return avisar('agente_sin_respuesta', {
-    titulo: sinSaldo ? 'El agente se quedó sin saldo' : 'El agente no pudo contestar',
+    titulo: sinSaldo ? TITULO_SIN_SALDO : 'El agente no pudo contestar',
     cuerpo,
     numeroCliente,
     enlace,
@@ -799,6 +878,8 @@ module.exports = {
   avisarResumenDiario,
   avisarCierreDiario,
   avisarFallaDelAgente,
+  esFaltaDeSaldo,
+  estadoDelSaldo,
   armarResumen,
   respuestaParaLaDuena,
   listarAvisos,
