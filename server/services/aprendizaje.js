@@ -534,15 +534,21 @@ async function estadoCorrecciones(supabase = obtenerSupabase()) {
   const { max, viajan, desalojadas, resueltas } = seleccionarCorrecciones(data);
   const resumir = (c) => ({ id: c.id, dijo: c.dijo, debio_decir: c.debio_decir });
 
+  // Para no marcar como choque dos reglas sobre proyectos distintos. Si la
+  // lectura falla, se compara como antes: sin mirar el proyecto.
+  const { data: proyectos } = await supabase.from('proyectos').select('nombre')
+    .then(r => r, () => ({ data: [] }));
+  const nombresDeProyectos = (proyectos || []).map(p => p.nombre).filter(Boolean);
+
   return {
     max,
     activas: viajan.length + desalojadas.length + resueltas.length,
     viajan: viajan.map(resumir),
     desalojadas: desalojadas.map(resumir),
     resueltas: resueltas.length,
-    contradicciones: buscarContradicciones([...viajan, ...desalojadas]),
+    contradicciones: buscarContradicciones([...viajan, ...desalojadas], nombresDeProyectos),
     invertidas: [...viajan, ...desalojadas]
-      .filter(c => pareceInvertida(c.dijo, c.debio_decir))
+      .filter(c => pareceInvertida(c.dijo, c.debio_decir, c.nota))
       .map(resumir),
   };
 }
@@ -561,9 +567,11 @@ const TEMAS = [
   ['el título de propiedad', /\bt[íi]tulos?\b/i],
 ];
 
-// "no trabajamos con", "no contamos con", "no aplica". Lo que convierte una
-// frase sobre un tema en su contrario.
-const NIEGA = /\bno\s+(se\s+)?(trabaj|cont(amos|ar)|manej|aplic|ten(emos|go)|hay|dispon|exist)/i;
+// "no trabajamos con", "no contamos con", "no aplica", "no se puede". Lo que
+// convierte una frase sobre un tema en su contrario. Sin "pued", la 9 ("no se
+// puede acceder a bonos como Techo Propio") contaba como que SÍ y chocaba con
+// la 1, que dice lo mismo.
+const NIEGA = /\bno\s+(se\s+)?(trabaj|cont(amos|ar)|manej|aplic|ten(emos|go)|hay|dispon|exist|pued|acced)/i;
 
 /**
  * Correcciones que hablan del mismo tema diciendo cosas opuestas.
@@ -590,9 +598,16 @@ const NIEGA = /\bno\s+(se\s+)?(trabaj|cont(amos|ar)|manej|aplic|ten(emos|go)|hay
  * "dijo" con lo que contestó el agente, y es fácil escribir la versión buena
  * en la casilla equivocada.
  *
- * La señal es inconfundible: los dos textos son el mismo salvo una negación.
+ * La señal: los dos textos son el mismo salvo una negación. Eso solo no
+ * alcanza, porque una corrección bien puesta puede tener esa misma forma (el
+ * agente dijo "no se puede" y lo correcto era "se puede"). Lo que desempata
+ * es la nota: si dice lo mismo que "debió decir", está bien puesta. El 4 de
+ * diciembre se dieron vuelta los campos de la 9 y, sin mirar la nota, el
+ * panel la seguía marcando como invertida.
+ *
+ * Sin nota no hay cómo saber qué quiso: se marca, para que la revise.
  */
-function pareceInvertida(dijo, debioDecir) {
+function pareceInvertida(dijo, debioDecir, nota = '') {
   const normalizar = (t) => String(t || '')
     .toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -602,7 +617,13 @@ function pareceInvertida(dijo, debioDecir) {
   if (!a || !b || a === b) return false;
 
   const sinNegacion = (t) => t.replace(/\bno\s+/g, '').trim();
-  return sinNegacion(a) === sinNegacion(b);
+  if (sinNegacion(a) !== sinNegacion(b)) return false;
+
+  const queQuiso = normalizar(nota);
+  if (!queQuiso) return true;
+
+  const niega = (t) => /\bno\b/.test(t);
+  return niega(queQuiso) !== niega(b);
 }
 
 /**
@@ -622,15 +643,88 @@ function niegaElTema(texto, patron) {
   return NIEGA.test(ventana);
 }
 
-function buscarContradicciones(correcciones) {
+// Palabras que no distinguen un proyecto de otro: el tipo y los conectores.
+const GENERICAS = new Set([
+  'urbanizacion', 'condominio', 'residencial', 'lotizacion', 'proyecto', 'hacienda',
+  'villa', 'quinta', 'fundo', 'conjunto', 'edificio', 'campestre', 'club', 'real',
+  'de', 'del', 'la', 'las', 'los', 'el', 'y',
+]);
+
+function sinTildes(texto) {
+  return String(texto || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+}
+
+/**
+ * Las palabras que identifican a cada proyecto: "torres" para Torres de
+ * Parcona, "chacarilla" para Hacienda Chacarilla. Una palabra que comparten
+ * dos proyectos ("parcona") no identifica a ninguno.
+ */
+function palabrasDeProyectos(nombres) {
+  const porProyecto = (nombres || []).map(nombre => ({
+    nombre,
+    palabras: sinTildes(nombre).split(/[^a-zñ]+/).filter(p => p.length >= 4 && !GENERICAS.has(p)),
+  }));
+  const veces = new Map();
+  for (const { palabras } of porProyecto) {
+    for (const p of new Set(palabras)) veces.set(p, (veces.get(p) || 0) + 1);
+  }
+  return porProyecto
+    .map(({ nombre, palabras }) => ({ nombre, palabras: palabras.filter(p => veces.get(p) === 1) }))
+    .filter(p => p.palabras.length > 0);
+}
+
+/**
+ * De qué proyectos habla la frase cuando toca el tema: lo que va desde el
+ * comienzo de la oración hasta el tema, y lo que sigue hasta la próxima coma.
+ * Vacío = lo dice en general, para todos.
+ *
+ * La corrección 1 dice "no trabajo con Techo Propio, podemos trabajar con el
+ * bono Mi Vivienda con casa en Hacienda Chacarilla y Pecano Real": el "no" de
+ * Techo Propio es general, y el "sí" de Mi Vivienda es solo para esos dos.
+ */
+function proyectosDelTema(texto, patron, proyectos) {
+  if (!proyectos.length) return [];
+  const frase = sinTildes(texto);
+  const donde = frase.search(patron);
+  if (donde < 0) return [];
+
+  const antes = frase.slice(0, donde);
+  const inicio = Math.max(antes.lastIndexOf('.'), antes.lastIndexOf(';'), antes.lastIndexOf('\n')) + 1;
+  const despues = frase.slice(donde).split(/[,.;\n]/)[0];
+  const alcance = ` ${frase.slice(inicio, donde)}${despues} `;
+
+  return proyectos
+    .filter(p => p.palabras.some(palabra => new RegExp(`[^a-zñ]${palabra}[^a-zñ]`).test(alcance)))
+    .map(p => p.nombre);
+}
+
+/** ¿Pueden estar hablando del mismo lugar? Sí, salvo que nombren proyectos distintos. */
+function mismoLugar(a, b) {
+  if (!a.length || !b.length) return true;
+  return a.some(p => b.includes(p));
+}
+
+/**
+ * @param nombresDeProyectos  Opcional. Con ellos, "Mi Vivienda sí en
+ *   Chacarilla" y "Mi Vivienda no en Torres de Parcona" no chocan: hablan de
+ *   lugares distintos. El 4 de diciembre, al corregir la 9, el panel empezó a
+ *   marcar ese par como contradicción.
+ */
+function buscarContradicciones(correcciones, nombresDeProyectos = []) {
   const choques = [];
+  const proyectos = palabrasDeProyectos(nombresDeProyectos);
 
   for (const [tema, patron] of TEMAS) {
     const hablan = correcciones.filter(c => patron.test(String(c.debio_decir || '')));
     if (hablan.length < 2) continue;
 
-    const niegan = hablan.filter(c => niegaElTema(c.debio_decir, patron));
-    const afirman = hablan.filter(c => !niegaElTema(c.debio_decir, patron));
+    const donde = (c) => proyectosDelTema(c.debio_decir, patron, proyectos);
+    const todasNiegan = hablan.filter(c => niegaElTema(c.debio_decir, patron));
+    const todasAfirman = hablan.filter(c => !niegaElTema(c.debio_decir, patron));
+
+    // Solo las que chocan con alguna del otro lado en el mismo lugar.
+    const niegan = todasNiegan.filter(n => todasAfirman.some(a => mismoLugar(donde(n), donde(a))));
+    const afirman = todasAfirman.filter(a => todasNiegan.some(n => mismoLugar(donde(n), donde(a))));
 
     if (niegan.length > 0 && afirman.length > 0) {
       choques.push({

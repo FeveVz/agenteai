@@ -242,6 +242,61 @@ test('no marca una corrección legítima', () => {
   assert.ok(!pareceInvertida('igual', 'igual'));
 });
 
+test('la nota dice qué quiso: con ella se sabe si los campos están al revés', () => {
+  const conNo = 'En la Urbanización Torres de Parcona, no se puede acceder a bonos como Techo Propio o Mi Vivienda.';
+  const sinNo = 'En la Urbanización Torres de Parcona, se puede acceder a bonos como Techo Propio o Mi Vivienda.';
+  const nota = 'decir que no se puede';
+
+  // Como estaba la 9 hasta el 4 de diciembre: al revés de su nota.
+  assert.ok(pareceInvertida(conNo, sinNo, nota));
+  // Como quedó después de darla vuelta: ya no se marca.
+  assert.ok(!pareceInvertida(sinNo, conNo, nota));
+
+  // Una corrección legítima con la misma forma, en el otro sentido.
+  assert.ok(!pareceInvertida('no hay lotes en esquina', 'hay lotes en esquina', 'sí quedan lotes en esquina'));
+  assert.ok(pareceInvertida('hay lotes en esquina', 'no hay lotes en esquina', 'sí quedan lotes en esquina'));
+});
+
+const NOMBRES_DEL_CATALOGO = [
+  'Condominio Hacienda Chacarilla', 'Urbanización Torres de Parcona', 'Condominio Campestre Trébol Club',
+  'Condominio Campestre Pecano Real', 'Condominio Viñedos de Parcona',
+];
+// Las dos como quedaron en la base el 4 de diciembre.
+const UNO = 'Actualmente no trabajo con proyectos en modalidad Techo Propio , podemos trabajar con el bono Mi Vivienda con casa en Condominio Hacienda Chacarilla y Condominio Pecano Real';
+const NUEVE = 'En la Urbanización Torres de Parcona, no se puede acceder a bonos como Techo Propio o Mi Vivienda.';
+
+test('"no se puede" también cuenta como que niega el tema', () => {
+  const choques = buscarContradicciones([{ id: 1, debio_decir: UNO }, { id: 9, debio_decir: NUEVE }], NOMBRES_DEL_CATALOGO);
+  // En Techo Propio las dos dicen que no.
+  assert.ok(!choques.some(c => c.tema === 'techo propio'));
+
+  // Y si una dice que sí, el choque se sigue viendo, también con proyectos.
+  const conSi = buscarContradicciones([
+    { id: 1, debio_decir: UNO },
+    { id: 9, debio_decir: 'En la Urbanización Torres de Parcona, se puede acceder a bonos como Techo Propio.' },
+  ], NOMBRES_DEL_CATALOGO);
+  assert.deepStrictEqual(conSi.map(c => c.ids), [[1, 9]]);
+});
+
+test('Mi Vivienda sí en Chacarilla y no en Torres de Parcona no es un choque', () => {
+  const choques = buscarContradicciones([{ id: 1, debio_decir: UNO }, { id: 9, debio_decir: NUEVE }], NOMBRES_DEL_CATALOGO);
+  assert.deepStrictEqual(choques, []);
+
+  // Pero sí lo es si las dos hablan del mismo proyecto...
+  const mismo = buscarContradicciones([
+    { id: 1, debio_decir: UNO },
+    { id: 10, debio_decir: 'En Hacienda Chacarilla no se puede usar el bono Mi Vivienda.' },
+  ], NOMBRES_DEL_CATALOGO);
+  assert.deepStrictEqual(mismo.map(c => [c.tema, c.ids]), [['bono Mi Vivienda', [10, 1]]]);
+
+  // ...o si una lo dice en general.
+  const general = buscarContradicciones([
+    { id: 1, debio_decir: UNO },
+    { id: 11, debio_decir: 'No trabajamos con el bono Mi Vivienda.' },
+  ], NOMBRES_DEL_CATALOGO);
+  assert.deepStrictEqual(general.map(c => [c.tema, c.ids]), [['bono Mi Vivienda', [11, 1]]]);
+});
+
 // ═══════════════════════════════════════════════════════════════════
 //  Una sola regla para qué turno se puede ofrecer
 //
