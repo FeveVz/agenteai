@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS mensajes_whatsapp (
   medio_url TEXT,               -- URL del medio en api.twilio.com, o geo:<lat>,<lon>
   medio_mime TEXT,              -- audio/ogg, image/jpeg, image/webp (sticker)
   imagenes_enviadas INTEGER,    -- cuántas aceptó Twilio; NULL si se contestó por TwiML
+  nombre_perfil TEXT,           -- el nombre de su perfil de WhatsApp (ProfileName); solo para el Excel de la dueña
   respuesta_ia TEXT,
   procesado INTEGER DEFAULT 0,
   recibido_en TIMESTAMPTZ DEFAULT NOW()

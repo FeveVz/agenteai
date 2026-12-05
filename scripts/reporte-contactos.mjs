@@ -29,6 +29,7 @@ const { evaluarConversacion, situacionDe, proyectoReciente } = require('../serve
 const { esAlcanzable, dondeQuedo } = require('../server/routes/embudo');
 const { aceptoVisita, proponeVisita, mandoEnlace, yaVisito } = require('../server/utils/conversacion');
 const { resultadoDe } = require('../server/services/cierreDeVisitas');
+const { limpiarNombreDePerfil } = require('../server/utils/perfil');
 
 const raiz = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const supabase = obtenerSupabase();
@@ -161,8 +162,14 @@ const PRIORIDAD = {
 
 // ── Los datos ───────────────────────────────────────────────────────
 
+// El nombre de perfil vive en una columna que una base vieja puede no tener
+// (sql/migraciones/2026-12-nombre-de-perfil.sql): sin ella, el reporte sale igual.
+const COLUMNAS_MENSAJES = 'id, numero_telefono, remitente, contenido_mensaje, tipo_mensaje, recibido_en';
+const traerMensajes = () => traerTodo('mensajes_whatsapp', `${COLUMNAS_MENSAJES}, nombre_perfil`, 'recibido_en')
+  .catch(() => traerTodo('mensajes_whatsapp', COLUMNAS_MENSAJES, 'recibido_en'));
+
 const [mensajes, visitas, proyectosFilas, compradores, configFila] = await Promise.all([
-  traerTodo('mensajes_whatsapp', 'id, numero_telefono, remitente, contenido_mensaje, tipo_mensaje, recibido_en', 'recibido_en'),
+  traerMensajes(),
   traerTodo('visitas', '*', 'fecha_visita'),
   supabase.from('proyectos').select('nombre').eq('activo', true).order('orden'),
   traerTodo('compradores', 'numero_telefono, nombre, resumen', 'numero_telefono').catch(() => []),
@@ -272,6 +279,9 @@ for (const [numero, lista] of porNumero) {
 
   const ficha = memoria.get(numero) || {};
   const nombreCompleto = String((suVisita && suVisita.nombre_cliente) || ficha.nombre || '').trim();
+  // El de su perfil de WhatsApp solo se muestra, marcado como tal: es un
+  // apodo, y no va en el saludo del mensaje (ver server/utils/perfil.js).
+  const perfil = [...delCliente].reverse().map(m => limpiarNombreDePerfil(m.nombre_perfil)).find(Boolean) || '';
   const proyecto = (suVisita && suVisita.proyecto_interes) || proyectoReciente(lista, nombresDeProyectos) || '';
 
   const mensaje = mensajePara(caso, {
@@ -291,7 +301,7 @@ for (const [numero, lista] of porNumero) {
     prioridad,
     caso,
     motivo,
-    nombre: nombreCompleto,
+    nombre: nombreCompleto || (perfil ? `${perfil} (perfil de WhatsApp)` : ''),
     telefono: enlaceBase.replace('https://wa.me/', '+'),
     proyecto,
     ultimo_mensaje: enIca(ultimoDelCliente.recibido_en),
@@ -345,7 +355,27 @@ console.log(`Enlace más largo: ${Math.max(0, ...filas.map(f => f.enlace.length)
 if (process.argv.includes('--solo-datos')) process.exit(0);
 
 const rutaExcel = path.join(carpeta, `Clientes por contactar - ${nombreDuena} - ${hoyIca}.xlsx`);
-const armado = spawnSync('python', [path.join(raiz, 'scripts', 'reporte_contactos.py'), rutaJson, rutaExcel], {
+
+/**
+ * La lista anterior, para no perder lo que la dueña anotó en ella.
+ *
+ * Con `--anterior <ruta>` se usa ese archivo (el que ella devolvió con sus
+ * Estados y Notas). Si no, el más reciente de reportes/ que no sea el de hoy.
+ * De ahí se copian Estado y Notas a las mismas personas, por número.
+ */
+function listaAnterior() {
+  const i = process.argv.indexOf('--anterior');
+  if (i > -1 && process.argv[i + 1]) return path.resolve(process.argv[i + 1]);
+  const candidatos = fs.readdirSync(carpeta)
+    .filter(n => /^Clientes por contactar - .+\.xlsx$/i.test(n) && n !== path.basename(rutaExcel))
+    .map(n => path.join(carpeta, n))
+    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  return candidatos[0] || null;
+}
+
+const anterior = listaAnterior();
+if (anterior) console.log(`Estado y Notas desde: ${path.basename(anterior)}`);
+const armado = spawnSync('python', [path.join(raiz, 'scripts', 'reporte_contactos.py'), rutaJson, rutaExcel, ...(anterior ? [anterior] : [])], {
   stdio: 'inherit',
 });
 process.exit(armado.status || 0);

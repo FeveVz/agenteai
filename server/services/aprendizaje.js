@@ -858,6 +858,8 @@ module.exports = {
   estadoCorrecciones,
   buscarContradicciones,
   pareceInvertida,
+  palabrasDeProyectos,
+  sinTildes,
   obtenerMemoriaComprador,
   formatearMemoriaComprador,
   formatearConversaciones,

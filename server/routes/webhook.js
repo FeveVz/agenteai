@@ -12,6 +12,7 @@ const {
   descargarMedioTwilio,
 } = require('../services/twilio');
 const { esLaDuena, respuestaParaLaDuena, avisarFallaDelAgente, TIPO_DUENA } = require('../services/avisos');
+const { limpiarNombreDePerfil } = require('../utils/perfil');
 
 const router = express.Router();
 
@@ -363,31 +364,35 @@ async function leerProyectosParaMedios(supabase) {
  * revienta, el mensaje del comprador desaparece de la base, que es exactamente
  * el agujero que estamos tapando.
  */
+// Las columnas que esta base no tiene, una por una. Antes se recordaba el juego
+// entero: con una sola columna nueva sin migrar (nombre_perfil), cada mensaje
+// perdía también el audio y la ubicación, que sí tenían su columna.
 const columnasAusentes = new Set();
 
 async function insertarMensaje(supabase, base, opcionales = {}) {
   const extras = {};
   for (const [clave, valor] of Object.entries(opcionales)) {
-    if (valor !== undefined && valor !== null) extras[clave] = valor;
+    // Si ya sabemos que la columna no existe en esta base, no gastamos un
+    // viaje de ida y vuelta por mensaje mientras la instancia siga caliente.
+    if (valor !== undefined && valor !== null && !columnasAusentes.has(clave)) extras[clave] = valor;
   }
 
-  const claveJuego = Object.keys(extras).sort().join(',');
-
-  // Si ya sabemos que esas columnas no existen en esta base, no gastamos un
-  // viaje de ida y vuelta por mensaje mientras la instancia siga caliente.
-  if (claveJuego && columnasAusentes.has(claveJuego)) {
-    for (const clave of Object.keys(extras)) delete extras[clave];
-  }
-
-  if (Object.keys(extras).length) {
+  while (Object.keys(extras).length) {
     const { data, error } = await supabase
       .from('mensajes_whatsapp')
       .insert({ ...base, ...extras })
       .select('id')
       .single();
     if (!error) return data?.id ?? null;
-    columnasAusentes.add(claveJuego);
-    console.warn(`[Webhook] El insert con las columnas nuevas (${claveJuego}) falló: ${error.message}. Reintento sin ellas; falta correr sql/migraciones/2026-10-medios-entrantes.sql`);
+
+    // PostgREST nombra la columna que falta («Could not find the 'x' column»,
+    // o «column tabla.x does not exist» si viene de Postgres). Si no la nombra,
+    // se sacan todas: el mensaje del comprador va primero.
+    const detalle = String(error.message || '');
+    const nombrada = Object.keys(extras).find(c => new RegExp(`(^|[^a-z_])${c}([^a-z_]|$)`).test(detalle));
+    const quitar = nombrada ? [nombrada] : Object.keys(extras);
+    for (const c of quitar) { columnasAusentes.add(c); delete extras[c]; }
+    console.warn(`[Webhook] El insert con ${quitar.join(', ')} falló: ${detalle}. Reintento sin eso; falta correr su migración (sql/migraciones/2026-10-medios-entrantes.sql o 2026-12-nombre-de-perfil.sql).`);
   }
 
   const { data, error } = await supabase
@@ -542,6 +547,8 @@ router.post('/whatsapp', async (req, res) => {
         ? `geo:${entrante.latitud},${entrante.longitud}`
         : primerMedio?.url,
       medio_mime: primerMedio?.mime,
+      // Solo para el Excel de la dueña: el agente no lo lee (ver utils/perfil.js).
+      nombre_perfil: limpiarNombreDePerfil(req.body?.ProfileName),
     });
 
     const necesitaCatalogo = entrante.clase === 'audio' || entrante.clase === 'ubicacion';
@@ -859,4 +866,5 @@ module.exports.textoDelTurno = textoDelTurno;
 module.exports.textoUbicacion = textoUbicacion;
 module.exports.distanciaKm = distanciaKm;
 module.exports.verificarRateLimit = verificarRateLimit;
+module.exports.insertarMensaje = insertarMensaje;
 module.exports.TIPOS = TIPOS;

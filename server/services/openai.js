@@ -19,6 +19,7 @@ const { instruccionSegunHistorial, estaEnElLugar } = require('../utils/conversac
 const { crearEnlaceAgenda, componerNotas: componerNotasVisita } = require('../routes/agenda');
 const { avisar, avisarVisitaNueva, leerPreferencias, enlaceWhatsApp } = require('./avisos');
 const { esCandidato: esCandidatoAApertura, aperturaParaEsteTurno } = require('./apertura');
+const { montosDe, revisarMontos, pedidoDeCorreccion, quitarFrases } = require('./montos');
 
 // El modelo se elige por variable de entorno para poder comparar candidatos
 // en produccion sin desplegar codigo. Vino clavado en 'gpt-4o' desde el
@@ -562,7 +563,10 @@ async function ejecutarHerramienta(nombre, argumentos, contexto = {}) {
         if (p.desarrolladora) salida.desarrolladora = p.desarrolladora;
         if (p.estado_comercial) salida.estado_comercial = p.estado_comercial;
         if (p.entrega_titulo) salida.entrega_titulo = p.entrega_titulo;
-        if (p.lotes_disponibles) salida.lotes_disponibles = p.lotes_disponibles;
+        // Hay dos columnas para lo mismo, de dos migraciones distintas: el
+        // panel carga `disponibilidad` y el agente leía solo `lotes_disponibles`,
+        // así que lo que Pamela escribía en el panel no le llegaba nunca.
+        if (p.lotes_disponibles || p.disponibilidad) salida.lotes_disponibles = p.lotes_disponibles || p.disponibilidad;
         if (p.reserva) salida.reserva = p.reserva;
         if (p.bonos) salida.bonos = p.bonos;
         if (p.promocion) salida.promocion = p.promocion;
@@ -1480,6 +1484,59 @@ async function aperturaDeAnuncio(numeroTelefono, mensajeUsuario, historial) {
   }
 }
 
+/**
+ * Antes de mandar, los montos se revisan contra el proyecto del que habla la
+ * frase (el porqué y la medición están en montos.js).
+ *
+ * Si hay un monto ajeno, el modelo reescribe una vez con la nota de qué está
+ * mal. Si la reescritura sigue mal, se sacan esas frases y se dice que los
+ * montos los confirma un asesor: un número inventado no sale nunca. Cualquier
+ * falla de esta revisión deja salir el borrador; no puede dejar al comprador
+ * sin respuesta.
+ *
+ * Solo cuesta algo cuando la respuesta trae montos (un tercio de las
+ * respuestas), y la reescritura, cuando un monto está mal (1 de 160 medidas).
+ */
+async function revisarMontosAntesDeEnviar({ openai, mensajes, texto, historial, mensajeUsuario, numeroTelefono, supabase }) {
+  if (!montosDe(texto).length) return texto;
+
+  try {
+    const base = supabase || obtenerSupabase();
+    const [proyectos, correcciones] = await Promise.all([
+      base.from('proyectos').select('*').eq('activo', true),
+      base.from('correcciones').select('debio_decir'),
+    ]);
+    if (proyectos.error) throw proyectos.error;
+
+    const montosDelCliente = [
+      ...(historial || []).filter(m => m.remitente === 'usuario').flatMap(m => montosDe(m.contenido_mensaje)),
+      ...montosDe(mensajeUsuario),
+    ];
+    const datos = { proyectos: proyectos.data || [], correcciones: correcciones.data || [], montosDelCliente };
+
+    const problemas = revisarMontos(texto, datos);
+    if (!problemas.length) return texto;
+    console.warn(`[Montos] ${numeroTelefono}: montos que no son del proyecto, se reescribe:`, JSON.stringify(problemas));
+
+    const reescrita = await openai.chat.completions.create({
+      model: MODELO,
+      messages: [...mensajes, { role: 'assistant', content: texto }, { role: 'system', content: pedidoDeCorreccion(problemas) }],
+      ...parametrosDelModelo(MODELO),
+    });
+    const nuevo = String(elegirMensaje(reescrita).content || '').trim();
+    if (nuevo) {
+      const siguen = revisarMontos(nuevo, datos);
+      if (!siguen.length) return nuevo;
+      console.warn(`[Montos] ${numeroTelefono}: la reescritura sigue mal, se sacan esas frases.`);
+      return quitarFrases(nuevo, siguen);
+    }
+    return quitarFrases(texto, problemas);
+  } catch (err) {
+    console.error('[Montos] No se pudo revisar; sale el borrador:', err.message);
+    return texto;
+  }
+}
+
 async function procesarMensajeConIA(numeroTelefono, mensajeUsuario, configEmpresa, historial) {
   // Va antes de todo lo demás, incluso de crear el cliente de OpenAI: esta
   // respuesta no depende del modelo ni de que la cuenta tenga saldo.
@@ -1613,8 +1670,12 @@ async function procesarMensajeConIA(numeroTelefono, mensajeUsuario, configEmpres
   // Sin nombre cargado, "la asesora virtual de X" — nunca el nombre propio de
   // otra clienta. Ver el comentario en construirSystemPrompt.
   const quienSaluda = (config.nombre_agente || '').trim();
-  const texto = mensaje.content
+  const borrador = mensaje.content
     || `¡Hola! Soy ${quienSaluda ? `${quienSaluda} de ${empresaODefecto}` : `la asesora virtual de ${empresaODefecto}`}. ¿Buscas un lote o una casa? Cuéntame qué tienes en mente.`;
+
+  // El 28 de noviembre salió «30% de inicial (S/19,500)» para Torres de
+  // Parcona, con números de otro proyecto. Lo decide el código, no el prompt.
+  const texto = await revisarMontosAntesDeEnviar({ openai, mensajes, texto: borrador, historial, mensajeUsuario, numeroTelefono });
 
   // Sin duplicados: si el modelo pide las fotos del mismo proyecto dos veces
   // en el mismo turno, el cliente recibiría la imagen repetida.
@@ -1639,5 +1700,6 @@ module.exports = {
   revisarFechaDeVisita,
   describirDiaRelativo,
   herramientaObligada,
+  revisarMontosAntesDeEnviar,
   MODELO,
 };

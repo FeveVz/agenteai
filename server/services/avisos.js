@@ -41,6 +41,7 @@ const { enviarMensajeWhatsApp, enviarPlantillaWhatsApp } = require('./twilio');
 const { enviarCorreo, construirHtmlAviso, construirHtml, separarRecojo } = require('./email');
 const { fechaHoyEnPeru, minutosDelDiaEnPeru, formatearFechaCompleta } = require('../utils/fechas');
 const { leerSinCerrar, bloqueSinCerrar, atenderCierre } = require('./cierreDeVisitas');
+const { revisarCatalogo, bloqueDelCatalogo } = require('./catalogo');
 
 // Los avisos viven en mensajes_whatsapp, pero no son de ningún comprador.
 const CANAL_AVISOS = 'avisos';
@@ -262,6 +263,42 @@ function horaDeIca(iso) {
   return fecha > hoy ? `mañana a las ${hora}` : `el ${fecha.slice(8, 10)}/${fecha.slice(5, 7)} a las ${hora}`;
 }
 
+const LARGO_MAXIMO = 1500; // WhatsApp corta en 1600; el margen es para el recordatorio.
+
+/**
+ * Corta un mensaje largo en partes de hasta LARGO_MAXIMO, entre párrafos.
+ * Un párrafo que solo ya se pasa se corta entre líneas, y una línea que se
+ * pasa, a la fuerza: mejor un corte feo que un mensaje que no llega.
+ */
+function partirMensaje(texto, maximo = LARGO_MAXIMO) {
+  const t = String(texto || '');
+  if (t.length <= maximo) return [t];
+
+  const trozos = [];
+  for (const parrafo of t.split('\n\n')) {
+    if (parrafo.length <= maximo) { trozos.push(parrafo); continue; }
+    let actual = '';
+    for (const linea of parrafo.split('\n')) {
+      const pedazos = [];
+      for (let i = 0; i < linea.length; i += maximo) pedazos.push(linea.slice(i, i + maximo));
+      for (const pedazo of pedazos.length ? pedazos : ['']) {
+        if (actual && (actual.length + 1 + pedazo.length) > maximo) { trozos.push(actual); actual = ''; }
+        actual = actual ? `${actual}\n${pedazo}` : pedazo;
+      }
+    }
+    if (actual) trozos.push(actual);
+  }
+
+  const partes = [];
+  let actual = '';
+  for (const trozo of trozos) {
+    if (actual && (actual.length + 2 + trozo.length) > maximo) { partes.push(actual); actual = ''; }
+    actual = actual ? `${actual}\n\n${trozo}` : trozo;
+  }
+  if (actual) partes.push(actual);
+  return partes;
+}
+
 async function mandarPorWhatsApp(supabase, preferencias, { titulo, cuerpo }, ventana) {
   const numero = preferencias.whatsapp;
   if (!numero) return 'sin_numero';
@@ -274,8 +311,14 @@ async function mandarPorWhatsApp(supabase, preferencias, { titulo, cuerpo }, ven
       ? `\n\n⏳ Solo puedo escribirte hasta ${horaDeIca(ventana.cierra_en)}. Respóndeme con un 👍 y te sigo avisando.`
       : '';
 
-    const r = await enviarMensajeWhatsApp(numero, `*${titulo}*\n\n${cuerpo}${recordatorio}`);
-    return r.ok ? 'ok' : `error_${r.codigoError || 'envio'}`;
+    // WhatsApp rechaza los mensajes de más de 1600 caracteres (código 21617):
+    // uno largo se manda en partes, cortadas entre párrafos.
+    let ultimo = { ok: true };
+    for (const parte of partirMensaje(`*${titulo}*\n\n${cuerpo}${recordatorio}`)) {
+      ultimo = await enviarMensajeWhatsApp(numero, parte);
+      if (!ultimo.ok) break;
+    }
+    return ultimo.ok ? 'ok' : `error_${ultimo.codigoError || 'envio'}`;
   }
 
   // Con una plantilla aprobada por Meta se puede escribir aunque la ventana
@@ -554,7 +597,7 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana', { 
   const ayer = diaAnterior(hoy);
   const esCierre = momento === 'cierre';
 
-  const [visitas, pendientes, escribieron, sinCerrar, saldo] = await Promise.all([
+  const [visitas, pendientes, escribieron, sinCerrar, saldo, catalogo] = await Promise.all([
     supabase.from('visitas').select('*')
       .gte('fecha_visita', `${ayer}T00:00:00`).lte('fecha_visita', `${manana}T23:59:59`)
       .neq('estado', 'cancelada').order('fecha_visita'),
@@ -563,6 +606,7 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana', { 
     // Si esta lectura falla, el resumen sale igual, sin el bloque.
     leerSinCerrar(supabase).catch(() => []),
     estadoDelSaldo(supabase, probarSaldo).catch(() => null),
+    bloqueCatalogo(supabase, hoy).catch(() => ''),
   ]);
 
   const todas = visitas.data || [];
@@ -611,14 +655,49 @@ async function armarResumen(supabase = obtenerSupabase(), momento = 'manana', { 
   const porCerrar = bloqueSinCerrar(sinCerrar, { maximo: esCierre ? 6 : 3, hoy });
   if (porCerrar) partes.push(porCerrar);
 
+  // Lo que el catálogo dice y ya venció o se contradice. Va al final: es
+  // trabajo de escritorio, no algo que tenga que hacer en la próxima hora.
+  if (catalogo) partes.push(catalogo);
+
   partes.push(PEDIDO_DE_RESPUESTA);
 
   return {
     titulo: esCierre ? `Cierre del ${diaSemana} ${numeroDia}` : `Tu resumen del ${diaSemana} ${numeroDia}`,
     cuerpo: partes.join('\n\n'),
     clave: `${esCierre ? 'cierre' : 'resumen'}:${hoy}`,
-    hay: { hoy: deHoy.length, manana: deManana.length, pendientes: pendientes.length, sin_cerrar: sinCerrar.length, saldo },
+    hay: { hoy: deHoy.length, manana: deManana.length, pendientes: pendientes.length, sin_cerrar: sinCerrar.length, saldo, catalogo: Boolean(catalogo) },
   };
+}
+
+// Si nada cambió en el catálogo, el mismo pedido no vuelve antes de esto.
+const DIAS_ENTRE_RECORDATORIOS = 3;
+
+/**
+ * Lo que hay que revisar en el catálogo, o '' si no hay nada o si ya se le
+ * dijo hace poco.
+ *
+ * No va en cada resumen: dos mensajes al día con la misma lista se dejan de
+ * leer. Sale cuando cambia lo que hay que revisar (una fecha que pasa a
+ * vencida, un precio que se corrige a medias) y, si no cambia, cada tres días.
+ */
+async function bloqueCatalogo(supabase, hoy) {
+  const desde = new Date(Date.now() - DIAS_ENTRE_RECORDATORIOS * 86400000).toISOString();
+  const [proyectos, recientes] = await Promise.all([
+    supabase.from('proyectos').select('*').eq('activo', true).order('orden'),
+    supabase.from('mensajes_whatsapp').select('respuesta_ia')
+      .eq('numero_telefono', CANAL_AVISOS).gte('recibido_en', desde)
+      .order('id', { ascending: false }).limit(200),
+  ]);
+  if (proyectos.error) throw proyectos.error;
+
+  const bloque = bloqueDelCatalogo(revisarCatalogo(proyectos.data || [], hoy));
+  if (!bloque) return '';
+
+  const yaDicho = (recientes.data || []).some((fila) => {
+    const aviso = leerFila(fila);
+    return aviso.tipo === 'resumen_diario' && aviso.cuerpo.includes(bloque);
+  });
+  return yaDicho ? '' : bloque;
 }
 
 /** El resumen de la mañana. Lo llama el cron; con la clave no sale dos veces. */
@@ -881,6 +960,8 @@ module.exports = {
   esFaltaDeSaldo,
   estadoDelSaldo,
   armarResumen,
+  bloqueCatalogo,
+  partirMensaje,
   respuestaParaLaDuena,
   listarAvisos,
   marcarAtendido,

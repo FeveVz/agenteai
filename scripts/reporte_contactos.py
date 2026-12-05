@@ -5,7 +5,11 @@ archivo solo dibuja: tres hojas, con la lista ordenada, un enlace por fila que
 abre el chat de WhatsApp con el mensaje ya escrito, y una columna de Estado
 para que la dueña vaya marcando a quién ya le escribió.
 
-Uso:  python scripts/reporte_contactos.py <contactos.json> <salida.xlsx>
+Uso:  python scripts/reporte_contactos.py <contactos.json> <salida.xlsx> [lista-anterior.xlsx]
+
+Con la lista anterior, el Estado y las Notas que la dueña dejó ahí pasan a las
+mismas personas en la lista nueva (se cruzan por número): antes cada lista
+nueva empezaba todo en «Pendiente» y ella perdía lo que había anotado.
 """
 
 import json
@@ -83,6 +87,48 @@ def telefono_legible(numero):
     return f"+{digitos}"
 
 
+def clave_de_telefono(texto):
+    """'960 912 186' o '+51960912186' → '51960912186', para cruzar dos listas."""
+    digitos = "".join(c for c in str(texto or "") if c.isdigit())
+    if len(digitos) == 9:
+        digitos = "51" + digitos
+    return digitos
+
+
+def leer_anterior(ruta):
+    """Estado y Notas que la dueña dejó en la lista anterior, por número.
+
+    Devuelve {} si no hay lista, si no se puede abrir o si no tiene las
+    columnas: la lista nueva sale igual, con todo en «Pendiente».
+    """
+    if not ruta:
+        return {}
+    try:
+        from openpyxl import load_workbook
+        libro = load_workbook(ruta, read_only=True, data_only=True)
+    except Exception as error:  # un archivo abierto en Excel o dañado no frena el reporte
+        print(f"No pude leer la lista anterior ({error}); el Estado empieza en Pendiente.")
+        return {}
+    if HOJA not in libro.sheetnames:
+        return {}
+    ws = libro[HOJA]
+    encabezado = [c.value for c in next(ws.iter_rows(min_row=FILA_ENCABEZADO, max_row=FILA_ENCABEZADO))]
+    if not all(n in encabezado for n in ("WhatsApp", "Estado", "Notas")):
+        return {}
+    i_tel, i_estado, i_notas = (encabezado.index(n) for n in ("WhatsApp", "Estado", "Notas"))
+
+    previos = {}
+    for fila in ws.iter_rows(min_row=PRIMERA, values_only=True):
+        valor = lambda i: fila[i] if i < len(fila) else None  # noqa: E731
+        clave = clave_de_telefono(valor(i_tel))
+        estado, notas = valor(i_estado), valor(i_notas)
+        if not clave or not ((estado and estado != "Pendiente") or notas):
+            continue
+        previos[clave] = {"estado": estado if estado in ESTADOS else None, "notas": notas}
+    libro.close()
+    return previos
+
+
 def alto_de_fila(fila_textos):
     """Alto para que entre el texto más largo, con tope: una fila enorme no se puede leer en el celular."""
     lineas = 1
@@ -92,17 +138,20 @@ def alto_de_fila(fila_textos):
     return min(max(lineas, 2), 5) * 14.5
 
 
-def hoja_de_contactos(wb, datos):
+def hoja_de_contactos(wb, datos, previos=None):
+    previos = previos or {}
     ws = wb.active
     ws.title = HOJA
     filas = datos["filas"]
+    copiados = sum(1 for f in filas if clave_de_telefono(f["telefono"]) in previos)
     ultima = PRIMERA + max(len(filas), 1) - 1
     generado = datetime.fromisoformat(datos["generado"])
 
     # ── Título y cómo se usa, arriba de todo ──
     ws["A1"] = f"Clientes por contactar — {datos['duena']}"
     ws["A1"].font = fuente(size=16, bold=True, color=OSCURO)
-    ws["A2"] = (f"Lista del {fecha_larga(generado)} · {len(filas)} clientes, los más urgentes arriba.")
+    ws["A2"] = (f"Lista del {fecha_larga(generado)} · {len(filas)} clientes, los más urgentes arriba."
+                + (f" El Estado y las Notas de {copiados} vienen de tu lista anterior." if copiados else ""))
     ws["A2"].font = fuente(size=10, color=GRIS_TEXTO)
     ws["A3"] = ("Cómo se usa: toca «Abrir WhatsApp» (se abre el chat con el mensaje ya escrito, lo puedes cambiar), "
                 "envíalo y cambia el Estado de esa fila. Las columnas naranjas son las que llenas tú.")
@@ -139,7 +188,10 @@ def hoja_de_contactos(wb, datos):
         enlace.hyperlink = f["enlace"]
         enlace.font = fuente(size=10, bold=True, underline="single", color="0B6E4F")
 
-        ws.cell(row=r, column=COL["Estado"], value="Pendiente").font = fuente(size=10, bold=True)
+        previo = previos.get(clave_de_telefono(f["telefono"]), {})
+        ws.cell(row=r, column=COL["Estado"], value=previo.get("estado") or "Pendiente").font = fuente(size=10, bold=True)
+        if previo.get("notas"):
+            ws.cell(row=r, column=COL["Notas"], value=previo["notas"])
         ws.cell(row=r, column=COL["Por qué escribirle"], value=f["motivo"])
         ws.cell(row=r, column=COL["Nombre"], value=f["nombre"] or None)
         ws.cell(row=r, column=COL["WhatsApp"], value=telefono_legible(f["telefono"]))
@@ -401,11 +453,16 @@ def hoja_visitas(wb, datos):
 
 def main():
     entrada, salida = sys.argv[1], sys.argv[2]
+    anterior = sys.argv[3] if len(sys.argv) > 3 else None
     with open(entrada, encoding="utf-8") as archivo:
         datos = json.load(archivo)
 
+    previos = leer_anterior(anterior)
+    if anterior:
+        print(f"De la lista anterior: {len(previos)} con Estado o Notas.")
+
     wb = Workbook()
-    primera, ultima = hoja_de_contactos(wb, datos)
+    primera, ultima = hoja_de_contactos(wb, datos, previos)
     hoja_resumen(wb, datos, primera, ultima)
     hoja_visitas(wb, datos)
     # openpyxl guarda las fórmulas sin su resultado: que Excel las calcule al abrir.

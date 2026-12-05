@@ -162,6 +162,7 @@ function TarjetaProyecto({ proyecto, posicion, total, columnasOpcionales }) {
   // La columna puede no existir todavía: la API dice si está, y mientras no
   // esté no se muestra un campo que no se puede guardar.
   const hayDisponibilidad = columnasOpcionales?.disponibilidad !== false;
+  const hay = (campo) => columnasOpcionales?.[campo] !== false;
 
   return (
     <div className="bg-ios-tarjeta rounded-ios shadow-tarjeta ring-1 ring-black/[0.04] overflow-hidden">
@@ -283,6 +284,43 @@ function TarjetaProyecto({ proyecto, posicion, total, columnasOpcionales }) {
               <code className="bg-amber-100 px-1 rounded">sql/migraciones/2026-10-disponibilidad-de-lotes.sql</code>{' '}
               en Supabase. El resto de los campos se guarda igual.
             </p>
+          )}
+
+          {hay('promocion') && (
+            <>
+              <Campo
+                label="Promoción vigente"
+                name="promocion"
+                value={form.promocion}
+                onChange={cambiar}
+                placeholder="Ej: Al contado S/59,900 hasta el 31 de diciembre, reservando en la visita."
+                textarea
+                rows={2}
+              />
+              <p className="text-xs text-gray-400 -mt-2">
+                Va aparte del precio normal, con su condición y hasta cuándo dura. Si la promoción
+                queda escrita dentro de Financiamiento, el agente no sabe cuál de los dos precios dar.
+              </p>
+            </>
+          )}
+
+          <div className="grid sm:grid-cols-2 gap-4">
+            {hay('reserva') && (
+              <Campo label="Reserva" name="reserva" value={form.reserva} onChange={cambiar} placeholder="Ej: S/500 para separar el lote. No es la inicial." />
+            )}
+            {hay('bonos') && (
+              <Campo label="Bonos del Estado" name="bonos" value={form.bonos} onChange={cambiar} placeholder="Ej: Mi Vivienda sí, comprando casa. Techo Propio no." />
+            )}
+          </div>
+
+          {hay('punto_encuentro') && (
+            <Campo
+              label="Punto de encuentro para la visita"
+              name="punto_encuentro"
+              value={form.punto_encuentro}
+              onChange={cambiar}
+              placeholder="Ej: Plaza de Armas de Ica, frente a la Catedral."
+            />
           )}
 
           <Campo label="Descripción" name="descripcion" value={form.descripcion} onChange={cambiar} placeholder="Cómo describirías el proyecto a un interesado" textarea rows={3} />

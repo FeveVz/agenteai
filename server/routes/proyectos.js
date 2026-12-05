@@ -8,13 +8,17 @@ const CAMPOS_EDITABLES = [
   'nombre', 'ubicacion', 'tipo', 'descripcion', 'precio_desde',
   'area_desde', 'caracteristicas', 'financiamiento', 'activo', 'orden',
   'estado_comercial', 'entrega_titulo', 'imagenes', 'mapa_url', 'desarrolladora',
-  'disponibilidad',
+  'disponibilidad', 'promocion', 'reserva', 'bonos', 'punto_encuentro',
 ];
 
 // Columnas que viven en una migración que puede no estar aplicada todavía.
 // Si falta, PostgREST rechaza el UPDATE entero y Pamela pierde la edición
 // completa por un campo que ni usó: por eso se reintenta sin ellas.
-const CAMPOS_OPCIONALES = ['disponibilidad'];
+//
+// Las cuatro últimas existen en la base de Pamela desde el 4 de diciembre y
+// el agente ya las leía, pero el panel no las mostraba: una promoción solo
+// podía cargarse dentro de Financiamiento, mezclada con el precio normal.
+const CAMPOS_OPCIONALES = ['disponibilidad', 'promocion', 'reserva', 'bonos', 'punto_encuentro'];
 
 // Códigos con los que la base avisa que la columna no existe:
 // 42703 es de Postgres, PGRST204 es el caché de esquema de PostgREST.
